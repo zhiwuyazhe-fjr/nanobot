@@ -81,7 +81,7 @@ Use `proxy` when one provider must send HTTP traffic through a proxy without cha
 
 Tool calling requires a model and endpoint that return structured tool calls (if replies show raw `<tool_call>` or `<function=...>` text, enable your server's tool-call parser or switch to a tool-capable model).
 
-Large image attachments are automatically resized/compressed as needed before sending to your model provider while keeping your original files untouched.
+nanobot caps the long edge of still images at 2048 pixels by default and compresses provider-bound copies toward a combined 1 MB of base64-encoded image data per request. The stored attachment retains its uploaded resolution. For stricter vision endpoints, set `NANOBOT_INLINE_IMAGE_MAX_EDGE=1568` or adjust `NANOBOT_INLINE_IMAGE_BYTE_BUDGET` in the [gateway environment](./configuration.md#runtime-environment-variables).
 
 ## Common Provider Patterns
 

@@ -5,6 +5,8 @@ from typing import Any, cast
 
 from nanobot.providers.base import tool_arguments_json_for_replay
 
+_IMAGE_DETAILS = ("auto", "low", "high", "original")
+
 
 def _as_json_object(value: object) -> dict[str, Any] | None:
     return cast(dict[str, Any], value) if isinstance(value, dict) else None
@@ -92,7 +94,11 @@ def convert_user_message(content: Any) -> dict[str, Any]:
                 image = _as_json_object(item.get("image_url")) or {}
                 url = image.get("url")
                 if url:
-                    converted.append({"type": "input_image", "image_url": url, "detail": "auto"})
+                    detail = image.get("detail", "auto")
+                    converted.append({
+                        "type": "input_image", "image_url": url,
+                        "detail": detail if detail in _IMAGE_DETAILS else "auto",
+                    })
         if converted:
             return {"role": "user", "content": converted}
     return {"role": "user", "content": [{"type": "input_text", "text": ""}]}
@@ -136,7 +142,7 @@ def convert_tool_output(content: Any) -> str | list[dict[str, Any]]:
                     "detail",
                     image_object.get("detail", "auto") if image_object is not None else "auto",
                 )
-                if detail not in {"low", "high", "auto", "original"}:
+                if detail not in _IMAGE_DETAILS:
                     break
                 block = {"type": "input_image", "detail": detail}
                 if isinstance(url, str) and url:

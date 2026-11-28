@@ -2708,6 +2708,7 @@
       "timeoutTitle": "Model provider request timed out",
       "rateLimitTitle": "Model provider rate limit reached",
       "serverTitle": "Model provider service error",
+      "imageServerTitle": "The provider couldn't process the image request. Try a smaller image.",
       "imageInputTitle": "Image input is off for this preset",
       "imageRequestRejectedTitle": "The model rejected the image request",
       "imageInputBody": "This request includes images. Check the preset or use one that supports images.",

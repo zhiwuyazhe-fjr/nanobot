@@ -2708,6 +2708,7 @@
       "timeoutTitle": "模型提供商请求超时",
       "rateLimitTitle": "模型提供商请求受限",
       "serverTitle": "模型提供商服务异常",
+      "imageServerTitle": "提供商处理含图片的请求时出错。请尝试发送较小的图片。",
       "imageInputTitle": "此预设的图像输入已关闭",
       "imageRequestRejectedTitle": "含图请求被模型拒绝",
       "imageInputBody": "这次请求包含图片。请检查此预设，或使用支持图片的预设。",

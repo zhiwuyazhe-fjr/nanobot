@@ -843,7 +843,8 @@ async def test_dismiss_does_not_queue_work(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("error_kind", "reply_preserved"), [
-    ("connection", True), ("empty_final_response", False), ("empty_final_response_length", False),
+    ("connection", True), ("image_server_error", False),
+    ("empty_final_response", False), ("empty_final_response_length", False),
 ])
 async def test_model_failure_waits_across_restart_and_rejects_duplicate_continue(
     tmp_path: Path, error_kind: str, reply_preserved: bool,

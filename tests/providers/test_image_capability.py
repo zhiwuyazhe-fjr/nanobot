@@ -166,6 +166,26 @@ async def test_text_request_rejected_with_400_keeps_generic_diagnosis():
     assert LLMProvider.public_error_kind(response) == "unknown"
 
 
+@pytest.mark.parametrize(("current_input", "kind"), [
+    ([_IMAGE], "image_server_error"),
+    ("Next question", "server"),
+    ([{**_IMAGE, "_meta": {REPLAYED_IMAGE_META: True}}, {"type": "text", "text": "Continue"}], "server"),
+])
+async def test_exhausted_502_suggests_a_smaller_image_only_for_fresh_input(monkeypatch, current_input, kind):
+    upstream = LLMResponse("bad gateway", finish_reason="error", error_status_code=502)
+    provider = ImageProvider(response=upstream)
+    monkeypatch.setattr(provider, "_CHAT_RETRY_DELAYS", (0,))
+    messages = [
+        {"role": "user", "content": [_IMAGE]},
+        {"role": "assistant", "content": "An earlier reply."},
+        {"role": "user", "content": current_input},
+    ]
+    response = await provider.chat_with_retry(messages=messages)
+    assert LLMProvider.public_error_kind(response) == kind
+    assert response.error_status_code == 502 and response.content == upstream.content
+    assert [call["messages"] for call in provider.calls] == [messages, messages]
+
+
 def test_factory_resolves_independent_capabilities_and_refresh_signature():
     config = Config.model_validate({
         "agents": {"defaults": {"modelPreset": "text", "fallbackModels": ["vision", {"provider": "custom", "model": "inline"}]}},

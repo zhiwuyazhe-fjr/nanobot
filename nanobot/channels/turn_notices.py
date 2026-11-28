@@ -12,6 +12,8 @@ def turn_failure_notice_text(notice: TurnFailureNotice) -> str:
             return "The model didn't return a final answer. Please try again."
         if notice.failure_error_kind == "billing":
             return "The model provider has no quota available. Check the provider account's billing and try again."
+        if notice.failure_error_kind == "image_server_error":
+            return "The provider returned an error for this image request. Try again later or send a smaller image."
         return "The model request failed. Check the provider configuration or service status and try again."
     if notice.failure_kind == "tool":
         return "A tool failed before the request could be completed."

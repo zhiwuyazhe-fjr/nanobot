@@ -2525,6 +2525,7 @@
       "timeoutTitle": "Permintaan ke penyedia model kehabisan waktu",
       "rateLimitTitle": "Batas permintaan penyedia model tercapai",
       "serverTitle": "Kesalahan layanan penyedia model",
+      "imageServerTitle": "Penyedia gagal memproses permintaan yang berisi gambar. Coba kirim gambar yang lebih kecil.",
       "imageInputTitle": "Input gambar dinonaktifkan untuk preset ini",
       "imageRequestRejectedTitle": "Model menolak permintaan yang berisi gambar",
       "imageInputBody": "Permintaan ini berisi gambar. Periksa preset ini atau gunakan preset yang mendukung gambar.",

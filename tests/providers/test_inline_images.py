@@ -192,6 +192,58 @@ async def test_providers_prepare_image_copies(image_peer, image_blocks, monkeypa
         await provider.aclose()
 
 
+@pytest.mark.parametrize("byte_budget", [None, 500_000], ids=["defaults", "lower-byte-budget"])
+async def test_chat_sends_phone_photo_within_image_limits(image_peer, monkeypatch, byte_budget):
+    url, requests, _ = image_peer
+    monkeypatch.delenv("NANOBOT_INLINE_IMAGE_MAX_EDGE", raising=False)
+    if byte_budget is None:
+        monkeypatch.delenv("NANOBOT_INLINE_IMAGE_BYTE_BUDGET", raising=False)
+    else:
+        monkeypatch.setenv("NANOBOT_INLINE_IMAGE_BYTE_BUDGET", str(byte_budget))
+    size = (1008, 756)
+    texture = Image.frombytes("L", size, random.Random(29).randbytes(size[0] * size[1]))
+    photo = texture.resize((4032, 3024), Image.Resampling.BILINEAR).convert("RGB")
+    jpeg = io.BytesIO()
+    photo.save(jpeg, "JPEG", quality=90)
+    data_url = "data:image/jpeg;base64," + base64.b64encode(jpeg.getvalue()).decode()
+    messages = _messages([{"type": "image_url", "image_url": {"url": data_url}}])
+    provider = _provider("chat", url, monkeypatch)
+    try:
+        result = await provider.chat(messages)
+        assert result.content == "answer"
+        sent_url = requests[0][1]["messages"][0]["content"][-1]["image_url"]["url"]
+        assert len(sent_url) <= (byte_budget or 1_000_000)
+        with Image.open(io.BytesIO(_received_images(requests[0][1])[0])) as sent:
+            assert max(sent.size) <= 2048
+            assert sent.width / sent.height == pytest.approx(4 / 3, rel=0.002)
+        assert messages[0]["content"][-1]["image_url"]["url"] == data_url
+    finally:
+        await provider.aclose()
+
+
+async def test_responses_fits_low_byte_images_and_honors_original_detail(image_peer, monkeypatch):
+    url, requests, _ = image_peer
+    monkeypatch.setenv("NANOBOT_INLINE_IMAGE_MAX_EDGE", "1568")
+    png = io.BytesIO()
+    Image.new("RGBA", (1200, 4000), (35, 90, 140, 128)).save(png, "PNG")
+    data_url = "data:image/png;base64," + base64.b64encode(png.getvalue()).decode()
+    messages = _messages([
+        {"type": "image_url", "image_url": {"url": data_url, "detail": detail}}
+        for detail in ("auto", "high", "original")
+    ])
+    provider = _provider("openai", url, monkeypatch)
+    try:
+        assert (await provider.chat(messages)).content == "answer"
+        first, second, original = _received_images(requests[0][1])
+        for raw in (first, second):
+            with Image.open(io.BytesIO(raw)) as sent:
+                assert sent.height == 1568
+                assert sent.getpixel((0, 0))[-1] == 128
+        assert original == png.getvalue()
+    finally:
+        await provider.aclose()
+
+
 @pytest.mark.parametrize("streaming", [False, True])
 async def test_bedrock_prepares_images_before_native_conversion(image_blocks, streaming):
     class Client:

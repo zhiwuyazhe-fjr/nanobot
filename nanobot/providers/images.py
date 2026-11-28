@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import os
 from collections.abc import Iterator
 from copy import deepcopy
 from dataclasses import dataclass
@@ -14,7 +15,16 @@ from PIL import Image, ImageOps
 
 # A soft transport target, including base64 expansion, rather than an API size limit.
 INLINE_IMAGE_BYTE_BUDGET = 1_000_000
+INLINE_IMAGE_MAX_EDGE = 2048
 _SMALL_IMAGE_BYTES = 64_000
+
+
+def _positive_env(name: str, default: int) -> int:
+    try:
+        value = int(os.environ.get(name, default))
+    except ValueError:
+        return default
+    return value if value > 0 else default
 
 
 @dataclass(frozen=True)
@@ -59,14 +69,17 @@ class _ImageCopy:
     source: Image.Image
     format: str
     original_bytes: int
+    original_size: tuple[int, int]
     sent_bytes: int
     sent_size: tuple[int, int]
 
-    def encode(self, quality: int, scale: float) -> None:
+    def encode(self, quality: int, scale: float, *, must_resize: bool) -> None:
         if self.format == "PNG" and scale == 1 and quality != 85:
             return
         image = self.source
-        if scale < 1 and self.target.detail != "original":
+        if scale < 1:
+            if self.target.detail == "original":
+                return
             image = image.resize(  # pyright: ignore[reportUnknownMemberType]
                 (ceil(image.width * scale), ceil(image.height * scale)),
                 Image.Resampling.LANCZOS,
@@ -74,7 +87,8 @@ class _ImageCopy:
         output = io.BytesIO()
         image.save(output, format=self.format, quality=quality, optimize=True)
         raw = output.getvalue()
-        if len(raw) < self.sent_bytes:
+        # A heavily compressed original can grow when resized and still needs the pixel cap.
+        if must_resize or len(raw) < self.sent_bytes:
             self.sent_bytes = len(raw)
             self.sent_size = image.size
             mime = "image/png" if self.format == "PNG" else "image/jpeg"
@@ -82,11 +96,13 @@ class _ImageCopy:
 
 
 async def prepare_inline_images(body: dict[str, Any]) -> dict[str, Any]:
-    """Keep small requests unchanged and prepare large image batches off the event loop."""
+    """Fit provider-bound copies to pixel and transport limits off the event loop."""
     total_bytes = sum(len(image.url) for image in _inline_images(body))
-    if total_bytes <= INLINE_IMAGE_BYTE_BUDGET:
+    if not total_bytes:
         return body
-    return await asyncio.to_thread(_prepare_copies, body, total_bytes)
+    max_edge = _positive_env("NANOBOT_INLINE_IMAGE_MAX_EDGE", INLINE_IMAGE_MAX_EDGE)
+    byte_budget = _positive_env("NANOBOT_INLINE_IMAGE_BYTE_BUDGET", INLINE_IMAGE_BYTE_BUDGET)
+    return await asyncio.to_thread(_prepare_copies, body, total_bytes, max_edge, byte_budget)
 
 
 async def prepare_message_images(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -95,20 +111,25 @@ async def prepare_message_images(messages: list[dict[str, Any]]) -> list[dict[st
     return cast(list[dict[str, Any]], prepared["messages"])
 
 
-def _prepare_copies(body: dict[str, Any], total_bytes: int) -> dict[str, Any]:
-    prepared = deepcopy(body)
+def _prepare_copies(
+    body: dict[str, Any], total_bytes: int, max_edge: int, byte_budget: int,
+) -> dict[str, Any]:
+    input_key = "input" if "input" in body else "messages"
+    prepared = {**body, input_key: deepcopy(body[input_key])}
     blocks = list(_inline_images(prepared))
+    small_image_bytes = min(_SMALL_IMAGE_BYTES, byte_budget // len(blocks))
     copies: list[_ImageCopy] = []
     try:
         for block in blocks:
-            if len(block.url) <= _SMALL_IMAGE_BYTES:
-                continue
             try:
                 raw = base64.b64decode(block.url.split(";base64,", 1)[1], validate=True)
                 with Image.open(io.BytesIO(raw)) as original:
+                    resize = block.detail != "original" and max(original.size) > max_edge
+                    compress = total_bytes > byte_budget and len(block.url) > small_image_bytes
+                    if not (resize or compress):
+                        continue
                     if getattr(original, "is_animated", False) is True:
                         continue
-                    original.load()
                     # Preserve PNG pixels and transparency instead of flattening them into JPEG.
                     format = "PNG" if (
                         original.format == "PNG" or "A" in original.getbands()
@@ -117,29 +138,36 @@ def _prepare_copies(body: dict[str, Any], total_bytes: int) -> dict[str, Any]:
                     source = ImageOps.exif_transpose(original)
                     if format == "JPEG" and source.mode != "RGB":
                         source = source.convert("RGB")
-                    copies.append(_ImageCopy(block, source, format, len(raw), len(raw), source.size))
+                    size = source.size
+                    if resize:
+                        source.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+                    copies.append(_ImageCopy(block, source, format, len(raw), size, len(raw), size))
             except (ValueError, OSError, Image.DecompressionBombError) as exc:
                 logger.info("Inline image preparation skipped: type={}", type(exc).__name__)
 
-        # Re-encode at the original resolution first. Bound quality loss and any later scaling.
+        if not copies:
+            return body
+
+        # Fit every oversized still even if an earlier image satisfied the batch byte target.
         copies.sort(key=lambda image: image.original_bytes, reverse=True)
         sent_bytes = total_bytes
-        for quality, scale in ((85, 1.0), (75, 1.0), (65, 1.0), (65, 0.85), (65, 0.75)):
+        steps = ((85, 1.0), (75, 1.0), (65, 1.0), (65, 0.85), (65, 0.75), (65, 0.65), (65, 0.5))
+        for quality, scale in steps:
             for image in copies:
+                must_resize = image.target.detail != "original" and max(image.sent_size) > max_edge
+                if sent_bytes <= byte_budget and not must_resize:
+                    continue
                 before_bytes = len(image.target.url)
-                image.encode(quality, scale)
+                image.encode(quality, scale, must_resize=must_resize)
                 sent_bytes += len(image.target.url) - before_bytes
-                if sent_bytes <= INLINE_IMAGE_BYTE_BUDGET:
-                    break
-            if sent_bytes <= INLINE_IMAGE_BYTE_BUDGET:
+            if sent_bytes <= byte_budget:
                 break
         logger.info(
             "Inline images prepared: count={} encoded_bytes_before={} "
             "encoded_bytes_after={} budget={} budget_met={} images={}",
-            len(blocks), total_bytes, sent_bytes, INLINE_IMAGE_BYTE_BUDGET,
-            sent_bytes <= INLINE_IMAGE_BYTE_BUDGET,
+            len(blocks), total_bytes, sent_bytes, byte_budget, sent_bytes <= byte_budget,
             [{
-                "before_size": image.source.size, "after_size": image.sent_size,
+                "before_size": image.original_size, "after_size": image.sent_size,
                 "before_bytes": image.original_bytes, "after_bytes": image.sent_bytes,
             } for image in copies[:16]],
         )

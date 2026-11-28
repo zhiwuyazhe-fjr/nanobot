@@ -492,7 +492,8 @@ def public_recovery_failure_kind(value: object) -> str | None:
     """Failure categories shared by live recovery events and attach snapshots."""
     if isinstance(value, str) and value in {
         "authentication", "billing", "connection", "timeout", "rate_limit", "server", "unknown",
-        "unsupported_image", "image_request_rejected", "empty_final_response", "empty_final_response_length",
+        "unsupported_image", "image_request_rejected", "image_server_error",
+        "empty_final_response", "empty_final_response_length",
     }:
         return value
     return None

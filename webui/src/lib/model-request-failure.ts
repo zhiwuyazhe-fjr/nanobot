@@ -40,6 +40,8 @@ export function resolveModelRequestFailureCopy(
     titleKey = "errors.modelRequestFailed.rateLimitTitle";
   } else if (details.errorKind === "server") {
     titleKey = "errors.modelRequestFailed.serverTitle";
+  } else if (details.errorKind === "image_server_error") {
+    titleKey = "errors.modelRequestFailed.imageServerTitle";
   }
   const attempts = details.attempts;
   let bodyKey = "errors.modelRequestFailed.body";
