@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from aiohttp import web
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from nanobot.providers.anthropic_provider import AnthropicProvider
 from nanobot.providers.azure_openai_provider import AzureOpenAIProvider
@@ -221,9 +221,10 @@ async def test_chat_sends_phone_photo_within_image_limits(image_peer, monkeypatc
         await provider.aclose()
 
 
-async def test_responses_fits_low_byte_images_and_honors_original_detail(image_peer, monkeypatch):
+@pytest.mark.parametrize("max_edge", [1568, 2048])
+async def test_responses_fits_low_byte_images_and_honors_original_detail(image_peer, monkeypatch, max_edge):
     url, requests, _ = image_peer
-    monkeypatch.setenv("NANOBOT_INLINE_IMAGE_MAX_EDGE", "1568")
+    monkeypatch.setenv("NANOBOT_INLINE_IMAGE_MAX_EDGE", str(max_edge))
     png = io.BytesIO()
     Image.new("RGBA", (1200, 4000), (35, 90, 140, 128)).save(png, "PNG")
     data_url = "data:image/png;base64," + base64.b64encode(png.getvalue()).decode()
@@ -237,9 +238,34 @@ async def test_responses_fits_low_byte_images_and_honors_original_detail(image_p
         first, second, original = _received_images(requests[0][1])
         for raw in (first, second):
             with Image.open(io.BytesIO(raw)) as sent:
-                assert sent.height == 1568
+                assert sent.height == max_edge
                 assert sent.getpixel((0, 0))[-1] == 128
         assert original == png.getvalue()
+    finally:
+        await provider.aclose()
+
+
+@pytest.mark.parametrize("size", [(1170, 8000), (8000, 1170)], ids=["scrolling-screenshot", "panorama"])
+async def test_chat_keeps_short_axis_detail_within_pixel_budget(image_peer, monkeypatch, size):
+    url, requests, _ = image_peer
+    monkeypatch.delenv("NANOBOT_INLINE_IMAGE_MAX_EDGE", raising=False)
+    monkeypatch.delenv("NANOBOT_INLINE_IMAGE_BYTE_BUDGET", raising=False)
+    screenshot = Image.new("L", size, 255)
+    draw = ImageDraw.Draw(screenshot)
+    for y in range(12, screenshot.height, 36):
+        draw.text((16, y), f"Order {y:04d}   Payment received", fill=20, font_size=22)
+    png = io.BytesIO()
+    screenshot.save(png, "PNG")
+    data_url = "data:image/png;base64," + base64.b64encode(png.getvalue()).decode()
+    assert len(data_url) < 1_000_000
+    provider = _provider("chat", url, monkeypatch)
+    try:
+        result = await provider.chat(_messages([{"type": "image_url", "image_url": {"url": data_url}}]))
+        assert result.content == "answer"
+        with Image.open(io.BytesIO(_received_images(requests[0][1])[0])) as sent:
+            assert min(sent.size) >= 768
+            assert sent.width * sent.height <= 2048**2
+            assert sent.width / sent.height == pytest.approx(size[0] / size[1], rel=0.002)
     finally:
         await provider.aclose()
 

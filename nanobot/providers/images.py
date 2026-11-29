@@ -7,7 +7,7 @@ import os
 from collections.abc import Iterator
 from copy import deepcopy
 from dataclasses import dataclass
-from math import ceil
+from math import ceil, isqrt
 from typing import Any, cast
 
 from loguru import logger
@@ -15,16 +15,27 @@ from PIL import Image, ImageOps
 
 # A soft transport target, including base64 expansion, rather than an API size limit.
 INLINE_IMAGE_BYTE_BUDGET = 1_000_000
-INLINE_IMAGE_MAX_EDGE = 2048
+_DEFAULT_LONG_EDGE = 2048
 _SMALL_IMAGE_BYTES = 64_000
 
 
-def _positive_env(name: str, default: int) -> int:
+def _positive_env(name: str) -> int | None:
     try:
-        value = int(os.environ.get(name, default))
+        value = int(os.environ.get(name, 0))
     except ValueError:
-        return default
-    return value if value > 0 else default
+        return None
+    return value if value > 0 else None
+
+
+def _default_long_edge(size: tuple[int, int]) -> int:
+    short, long = sorted(size)
+    if long <= 2 * short:
+        return _DEFAULT_LONG_EDGE
+    # Allow up to 1024 pixels across text in a scrolling screenshot or panorama.
+    # At a fixed aspect ratio, area = short_edge**2 * long / short.
+    pixels = _DEFAULT_LONG_EDGE**2
+    short_edge = min(_DEFAULT_LONG_EDGE // 2, max(1, isqrt(pixels * short // long)))
+    return min(long * short_edge // short, pixels // short_edge)
 
 
 @dataclass(frozen=True)
@@ -100,8 +111,8 @@ async def prepare_inline_images(body: dict[str, Any]) -> dict[str, Any]:
     total_bytes = sum(len(image.url) for image in _inline_images(body))
     if not total_bytes:
         return body
-    max_edge = _positive_env("NANOBOT_INLINE_IMAGE_MAX_EDGE", INLINE_IMAGE_MAX_EDGE)
-    byte_budget = _positive_env("NANOBOT_INLINE_IMAGE_BYTE_BUDGET", INLINE_IMAGE_BYTE_BUDGET)
+    max_edge = _positive_env("NANOBOT_INLINE_IMAGE_MAX_EDGE")
+    byte_budget = _positive_env("NANOBOT_INLINE_IMAGE_BYTE_BUDGET") or INLINE_IMAGE_BYTE_BUDGET
     return await asyncio.to_thread(_prepare_copies, body, total_bytes, max_edge, byte_budget)
 
 
@@ -112,7 +123,7 @@ async def prepare_message_images(messages: list[dict[str, Any]]) -> list[dict[st
 
 
 def _prepare_copies(
-    body: dict[str, Any], total_bytes: int, max_edge: int, byte_budget: int,
+    body: dict[str, Any], total_bytes: int, max_edge: int | None, byte_budget: int,
 ) -> dict[str, Any]:
     input_key = "input" if "input" in body else "messages"
     prepared = {**body, input_key: deepcopy(body[input_key])}
@@ -124,7 +135,8 @@ def _prepare_copies(
             try:
                 raw = base64.b64decode(block.url.split(";base64,", 1)[1], validate=True)
                 with Image.open(io.BytesIO(raw)) as original:
-                    resize = block.detail != "original" and max(original.size) > max_edge
+                    edge_limit = max_edge or _default_long_edge(original.size)
+                    resize = block.detail != "original" and max(original.size) > edge_limit
                     compress = total_bytes > byte_budget and len(block.url) > small_image_bytes
                     if not (resize or compress):
                         continue
@@ -140,7 +152,7 @@ def _prepare_copies(
                         source = source.convert("RGB")
                     size = source.size
                     if resize:
-                        source.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+                        source.thumbnail((edge_limit, edge_limit), Image.Resampling.LANCZOS)
                     copies.append(_ImageCopy(block, source, format, len(raw), size, len(raw), size))
             except (ValueError, OSError, Image.DecompressionBombError) as exc:
                 logger.info("Inline image preparation skipped: type={}", type(exc).__name__)
@@ -154,7 +166,7 @@ def _prepare_copies(
         steps = ((85, 1.0), (75, 1.0), (65, 1.0), (65, 0.85), (65, 0.75), (65, 0.65), (65, 0.5))
         for quality, scale in steps:
             for image in copies:
-                must_resize = image.target.detail != "original" and max(image.sent_size) > max_edge
+                must_resize = max(image.sent_size) > max(image.source.size)
                 if sent_bytes <= byte_budget and not must_resize:
                     continue
                 before_bytes = len(image.target.url)
