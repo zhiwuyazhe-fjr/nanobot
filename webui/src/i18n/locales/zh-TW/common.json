@@ -2743,6 +2743,7 @@
       "timeoutTitle": "模型供應商請求逾時",
       "rateLimitTitle": "模型供應商請求受到限制",
       "serverTitle": "模型供應商服務發生錯誤",
+      "imageServerTitle": "供應商處理含圖片的請求時發生錯誤。請嘗試傳送較小的圖片。",
       "imageInputTitle": "此預設的圖像輸入已關閉",
       "imageRequestRejectedTitle": "模型拒絕了含有圖片的請求",
       "imageInputBody": "這次請求包含圖片。請檢查此預設，或使用支援圖片的預設。",

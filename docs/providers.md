@@ -81,7 +81,9 @@ Use `proxy` when one provider must send HTTP traffic through a proxy without cha
 
 Tool calling requires a model and endpoint that return structured tool calls (if replies show raw `<tool_call>` or `<function=...>` text, enable your server's tool-call parser or switch to a tool-capable model).
 
-Large image attachments are automatically resized/compressed as needed before sending to your model provider while keeping your original files untouched.
+nanobot fits ordinary still images to a 2048-pixel long edge. For scrolling screenshots and panoramas with an aspect ratio above 2:1 in either orientation, it preserves up to 1024 pixels on the short side within a 4,194,304-pixel budget. It then compresses provider-bound copies toward a combined 1 MB of base64-encoded image data per request. The stored attachment retains its uploaded resolution. For endpoints with a fixed long-edge limit, set `NANOBOT_INLINE_IMAGE_MAX_EDGE` to that limit (for example, `2048` or `1568`). To tune the encoded byte target, set `NANOBOT_INLINE_IMAGE_BYTE_BUDGET` in the [gateway environment](./configuration.md#runtime-environment-variables).
+
+For multi-picture JPEGs, including HDR photos with an embedded gain map, nanobot sends the primary picture as a standard JPEG. This also applies to small images and to attachments replayed from conversation history. The uploaded file retains its auxiliary pictures.
 
 ## Common Provider Patterns
 

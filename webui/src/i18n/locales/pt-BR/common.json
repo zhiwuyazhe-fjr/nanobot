@@ -2743,6 +2743,7 @@
       "timeoutTitle": "A solicitação ao provedor do modelo expirou",
       "rateLimitTitle": "Limite de solicitações do provedor do modelo atingido",
       "serverTitle": "Erro no serviço do provedor do modelo",
+      "imageServerTitle": "O provedor não conseguiu processar a solicitação com a imagem. Tente enviar uma imagem menor.",
       "imageInputTitle": "A entrada de imagens está desativada nesta predefinição",
       "imageRequestRejectedTitle": "O modelo rejeitou a solicitação com imagem",
       "imageInputBody": "Esta solicitação inclui imagens. Confira a predefinição ou use uma que aceite imagens.",

@@ -2743,6 +2743,7 @@
       "timeoutTitle": "Yêu cầu tới nhà cung cấp mô hình đã hết thời gian chờ",
       "rateLimitTitle": "Đã đạt giới hạn yêu cầu của nhà cung cấp mô hình",
       "serverTitle": "Lỗi dịch vụ nhà cung cấp mô hình",
+      "imageServerTitle": "Nhà cung cấp không xử lý được yêu cầu có hình ảnh. Hãy thử gửi ảnh nhỏ hơn.",
       "imageInputTitle": "Đầu vào hình ảnh đã tắt cho cấu hình này",
       "imageRequestRejectedTitle": "Mô hình đã từ chối yêu cầu có hình ảnh",
       "imageInputBody": "Yêu cầu này có hình ảnh. Hãy kiểm tra cấu hình hoặc dùng cấu hình hỗ trợ hình ảnh.",

@@ -16,6 +16,9 @@ export function terminalModelFailureLine(errorKind?: string, attempts?: number):
   if (errorKind === "unsupported_image") {
     return "Image input is off for this preset. Check the preset or select a model that supports images."
   }
+  if (errorKind === "image_server_error") {
+    return "The provider returned an error for this image request. Try again later or send a smaller image."
+  }
   const reason = retryFailureLabel(errorKind || "unknown")
   if (errorKind === "billing") {
     return `${reason}. Add credit or check billing for the provider account, then try again.`

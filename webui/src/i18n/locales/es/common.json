@@ -2743,6 +2743,7 @@
       "timeoutTitle": "La solicitud al proveedor del modelo agotó el tiempo de espera",
       "rateLimitTitle": "Se alcanzó el límite de solicitudes del proveedor del modelo",
       "serverTitle": "Error del servicio del proveedor del modelo",
+      "imageServerTitle": "El proveedor no pudo procesar la solicitud con la imagen. Prueba con una imagen más pequeña.",
       "imageInputTitle": "La entrada de imágenes está desactivada en este preajuste",
       "imageRequestRejectedTitle": "El modelo rechazó la solicitud con imagen",
       "imageInputBody": "Esta solicitud incluye imágenes. Revisa este preajuste o usa uno compatible con imágenes.",

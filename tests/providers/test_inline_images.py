@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from aiohttp import web
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from nanobot.providers.anthropic_provider import AnthropicProvider
 from nanobot.providers.azure_openai_provider import AzureOpenAIProvider
@@ -18,6 +18,8 @@ from nanobot.providers.github_copilot_provider import GitHubCopilotProvider
 from nanobot.providers.openai_compat_provider import OpenAICompatProvider
 from nanobot.providers.registry import ModelAPICapabilities, find_by_name
 from nanobot.providers.xai_grok_provider import XAIGrokProvider
+from nanobot.session.image_attachments import persist_user_image_blocks
+from nanobot.session.manager import Session
 
 
 @pytest.fixture(scope="module")
@@ -41,6 +43,21 @@ def image_blocks():
 
 def _messages(blocks):
     return [{"role": "user", "content": [{"type": "text", "text": "Read these images."}, *blocks]}]
+
+
+def _mpf_jpeg(size, *, hdr_xmp=False, quality=35):
+    red = Image.frombytes("L", size, random.Random(6805).randbytes(size[0] * size[1]))
+    primary = Image.merge("RGB", (red, Image.new("L", size, 110), Image.new("L", size, 35)))
+    gain_map = Image.new("L", (16, 16), 245)
+    xmp = (
+        b'<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        b'<rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" '
+        b'hdrgm:Version="1.0"/></rdf:RDF>'
+    )
+    data = io.BytesIO()
+    primary.save(data, "MPO", save_all=True, append_images=[gain_map], quality=quality,
+                 xmp=xmp if hdr_xmp else b"")
+    return data.getvalue()
 
 
 @pytest.fixture
@@ -188,6 +205,151 @@ async def test_providers_prepare_image_copies(image_peer, image_blocks, monkeypa
         assert len(requests) == 1
         _assert_prepared(_received_images(requests[0][1]), image_blocks)
         assert json.dumps(messages) == original
+    finally:
+        await provider.aclose()
+
+
+@pytest.mark.parametrize("byte_budget", [None, 500_000], ids=["defaults", "lower-byte-budget"])
+async def test_chat_sends_phone_photo_within_image_limits(image_peer, monkeypatch, byte_budget):
+    url, requests, _ = image_peer
+    monkeypatch.delenv("NANOBOT_INLINE_IMAGE_MAX_EDGE", raising=False)
+    if byte_budget is None:
+        monkeypatch.delenv("NANOBOT_INLINE_IMAGE_BYTE_BUDGET", raising=False)
+    else:
+        monkeypatch.setenv("NANOBOT_INLINE_IMAGE_BYTE_BUDGET", str(byte_budget))
+    size = (1008, 756)
+    texture = Image.frombytes("L", size, random.Random(29).randbytes(size[0] * size[1]))
+    photo = texture.resize((4032, 3024), Image.Resampling.BILINEAR).convert("RGB")
+    jpeg = io.BytesIO()
+    photo.save(jpeg, "JPEG", quality=90)
+    data_url = "data:image/jpeg;base64," + base64.b64encode(jpeg.getvalue()).decode()
+    messages = _messages([{"type": "image_url", "image_url": {"url": data_url}}])
+    provider = _provider("chat", url, monkeypatch)
+    try:
+        result = await provider.chat(messages)
+        assert result.content == "answer"
+        sent_url = requests[0][1]["messages"][0]["content"][-1]["image_url"]["url"]
+        assert len(sent_url) <= (byte_budget or 1_000_000)
+        with Image.open(io.BytesIO(_received_images(requests[0][1])[0])) as sent:
+            assert max(sent.size) <= 2048
+            assert sent.width / sent.height == pytest.approx(4 / 3, rel=0.002)
+        assert messages[0]["content"][-1]["image_url"]["url"] == data_url
+    finally:
+        await provider.aclose()
+
+
+@pytest.mark.parametrize("max_edge", [1568, 2048])
+async def test_responses_fits_low_byte_images_and_honors_original_detail(image_peer, monkeypatch, max_edge):
+    url, requests, _ = image_peer
+    monkeypatch.setenv("NANOBOT_INLINE_IMAGE_MAX_EDGE", str(max_edge))
+    png = io.BytesIO()
+    Image.new("RGBA", (1200, 4000), (35, 90, 140, 128)).save(png, "PNG")
+    data_url = "data:image/png;base64," + base64.b64encode(png.getvalue()).decode()
+    messages = _messages([
+        {"type": "image_url", "image_url": {"url": data_url, "detail": detail}}
+        for detail in ("auto", "high", "original")
+    ])
+    provider = _provider("openai", url, monkeypatch)
+    try:
+        assert (await provider.chat(messages)).content == "answer"
+        first, second, original = _received_images(requests[0][1])
+        for raw in (first, second):
+            with Image.open(io.BytesIO(raw)) as sent:
+                assert sent.height == max_edge
+                assert sent.getpixel((0, 0))[-1] == 128
+        assert original == png.getvalue()
+    finally:
+        await provider.aclose()
+
+
+@pytest.mark.parametrize(("size", "quality", "detail"), [
+    ((152, 140), 35, "auto"), ((152, 140), 35, "original"), ((2400, 1800), 90, "auto"),
+], ids=["tiny", "original-resolution", "over-budget"])
+async def test_chat_sends_only_the_primary_jpeg_of_an_mpf_still(
+    image_peer, monkeypatch, size, quality, detail,
+):
+    url, requests, _ = image_peer
+    monkeypatch.setenv("NANOBOT_INLINE_IMAGE_MAX_EDGE", "64" if detail == "original" else "2048")
+    monkeypatch.delenv("NANOBOT_INLINE_IMAGE_BYTE_BUDGET", raising=False)
+    original = _mpf_jpeg(size, quality=quality)
+    with Image.open(io.BytesIO(original)) as image:
+        assert image.format == "MPO" and image.n_frames == 2
+    data_url = "data:image/jpeg;base64," + base64.b64encode(original).decode()
+    messages = _messages([{"type": "image_url", "image_url": {"url": data_url, "detail": detail}}])
+    provider = _provider("chat", url, monkeypatch)
+    try:
+        assert (await provider.chat(messages)).content == "answer"
+        sent, = _received_images(requests[0][1])
+        with Image.open(io.BytesIO(sent)) as image:
+            assert image.format == "JPEG" and "mp" not in image.info
+            assert sent.count(b"\xff\xd8") == 1
+            if size == (152, 140):
+                assert image.size == size
+            else:
+                assert max(image.size) <= 2048
+            _, green, blue = image.getpixel((image.width // 2, image.height // 2))
+            assert green > blue + 25  # The secondary image is grayscale.
+        assert messages[0]["content"][-1]["image_url"]["url"] == data_url
+    finally:
+        await provider.aclose()
+
+
+async def test_text_followup_prepares_stored_mpf_and_preserves_animation(image_peer, monkeypatch):
+    url, requests, _ = image_peer
+    original = _mpf_jpeg((152, 140), hdr_xmp=True)
+    with Image.open(io.BytesIO(original)) as image:
+        # Pillow exposes Ultra HDR as JPEG even when it carries a second MPF picture.
+        assert image.format == "JPEG" and "mp" in image.info
+    gif = io.BytesIO()
+    Image.new("RGB", (300, 200), "red").save(
+        gif, "GIF", save_all=True, append_images=[Image.new("RGB", (300, 200), "blue")], duration=100,
+    )
+    blocks = [
+        {"type": "image_url", "image_url": {"url": f"data:image/{mime};base64,{base64.b64encode(raw).decode()}"}}
+        for mime, raw in [("jpeg", original), ("gif", gif.getvalue())]
+    ]
+    session = Session(key="websocket:mpf-followup")
+    session.add_message("user", persist_user_image_blocks(blocks))
+    session.add_message("user", "Continue this topic")
+    monkeypatch.setenv("NANOBOT_INLINE_IMAGE_MAX_EDGE", "256")
+    monkeypatch.delenv("NANOBOT_INLINE_IMAGE_BYTE_BUDGET", raising=False)
+    provider = _provider("chat", url, monkeypatch)
+    try:
+        history = session.get_history()
+        assert (await provider.chat(history)).content == "answer"
+        wire = requests[0][1]
+        assert "Continue this topic" in json.dumps(wire["messages"])
+        photo, animation = _received_images(wire)
+        with Image.open(io.BytesIO(photo)) as image:
+            assert image.format == "JPEG" and "mp" not in image.info
+            assert photo.count(b"\xff\xd8") == 1
+        assert animation == gif.getvalue()
+        assert session.get_history()[0]["content"][0]["image_url"] == blocks[0]["image_url"]
+    finally:
+        await provider.aclose()
+
+
+@pytest.mark.parametrize("size", [(1170, 8000), (8000, 1170)], ids=["scrolling-screenshot", "panorama"])
+async def test_chat_keeps_short_axis_detail_within_pixel_budget(image_peer, monkeypatch, size):
+    url, requests, _ = image_peer
+    monkeypatch.delenv("NANOBOT_INLINE_IMAGE_MAX_EDGE", raising=False)
+    monkeypatch.delenv("NANOBOT_INLINE_IMAGE_BYTE_BUDGET", raising=False)
+    screenshot = Image.new("L", size, 255)
+    draw = ImageDraw.Draw(screenshot)
+    for y in range(12, screenshot.height, 36):
+        draw.text((16, y), f"Order {y:04d}   Payment received", fill=20, font_size=22)
+    png = io.BytesIO()
+    screenshot.save(png, "PNG")
+    data_url = "data:image/png;base64," + base64.b64encode(png.getvalue()).decode()
+    assert len(data_url) < 1_000_000
+    provider = _provider("chat", url, monkeypatch)
+    try:
+        result = await provider.chat(_messages([{"type": "image_url", "image_url": {"url": data_url}}]))
+        assert result.content == "answer"
+        with Image.open(io.BytesIO(_received_images(requests[0][1])[0])) as sent:
+            assert min(sent.size) >= 768
+            assert sent.width * sent.height <= 2048**2
+            assert sent.width / sent.height == pytest.approx(size[0] / size[1], rel=0.002)
     finally:
         await provider.aclose()
 

@@ -1037,6 +1037,19 @@ class LLMProvider(ABC):
             messages, state.payload if state else None, state.pending_messages if state else None,
         ])
 
+    @classmethod
+    def _latest_input_has_image(cls, messages: list[dict[str, Any]]) -> bool:
+        """Check the current user input or tool results, excluding replayed user images."""
+        for message in reversed(messages):
+            role = message.get("role")
+            if role == "user":
+                return cls._contains_image_content(replace_replayed_images([message])[0].get("content"))
+            if role != "tool":
+                break
+            if cls._contains_image_content(message.get("content")):
+                return True
+        return False
+
     def _image_input_error(
         self, messages: list[dict[str, Any]], context: ProviderCallContext | None = None,
     ) -> LLMResponse | None:
@@ -1455,6 +1468,11 @@ class LLMProvider(ABC):
             and self._request_contains_images(kw["messages"], context)
         ):
             return replace(response, error_kind="image_request_rejected")
+        if response.finish_reason == "error" and self.public_error_kind(response) == "server":
+            state = context.current_conversation_state if context is not None else None
+            inputs = state.pending_messages if state and state.pending_messages else kw["messages"]
+            if self._latest_input_has_image(inputs):
+                return replace(response, error_kind="image_server_error")
         return response
 
     @classmethod
@@ -1591,7 +1609,7 @@ class LLMProvider(ABC):
         # A plain 403 can be a policy or permission rejection, not bad credentials.
         if kind in {"authentication", "oauth_auth_required"} or response.error_status_code == 401:
             return "authentication"
-        if kind in {"connection", "timeout", "image_request_rejected"}:
+        if kind in {"connection", "timeout", "image_request_rejected", "image_server_error"}:
             return kind
         if response.error_status_code == 429:
             return "rate_limit"
