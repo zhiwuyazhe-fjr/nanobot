@@ -120,6 +120,7 @@ class _ImageCopy:
     digest: bytes
     original_bytes: int
     fitted_size: tuple[int, int]
+    primary_only: bool
     sent_bytes: int | None  # None until a required wire copy has been produced.
     sent_size: tuple[int, int]
 
@@ -134,12 +135,15 @@ class _ImageCopy:
         if encoded is None:
             image = self.source
             if size != image.size:
-                image = image.resize(size, Image.Resampling.LANCZOS, reducing_gap=2.0)  # pyright: ignore[reportUnknownMemberType]
+                image = image.resize(  # pyright: ignore[reportUnknownMemberType]
+                    size, Image.Resampling.LANCZOS, reducing_gap=2.0,
+                )
             output = io.BytesIO()
             image.save(output, format=self.format, quality=quality, optimize=True)
             raw = output.getvalue()
             url = ""
-            if size != self.source.size or len(raw) < self.original_bytes:
+            # A required primary picture can be larger than a highly compressed MPF original.
+            if self.primary_only or size != self.source.size or len(raw) < self.original_bytes:
                 url = f"data:image/{self.format.lower()};base64,{base64.b64encode(raw).decode()}"
             encoded = (len(raw), url)
             _encode_cache.put(key, encoded)
@@ -179,12 +183,14 @@ def _prepare_copies(
             try:
                 raw = base64.b64decode(block.url.split(";base64,", 1)[1], validate=True)
                 with Image.open(io.BytesIO(raw)) as original:
+                    # Gain-map JPEGs may open as animated MPO or as plain JPEG with an MPF index.
+                    primary_only = original.format in ("JPEG", "MPO") and "mp" in original.info
                     edge_limit = max_edge or _default_long_edge(original.size)
                     resize = block.detail != "original" and max(original.size) > edge_limit
                     compress = total_bytes > byte_budget and len(block.url) > small_image_bytes
-                    if not (resize or compress):
+                    if not (primary_only or resize or compress):
                         continue
-                    if getattr(original, "is_animated", False) is True:
+                    if not primary_only and getattr(original, "is_animated", False) is True:
                         continue
                     # Preserve PNG pixels and transparency instead of flattening them into JPEG.
                     format = "PNG" if (
@@ -203,8 +209,8 @@ def _prepare_copies(
                         )
                     copies.append(_ImageCopy(
                         target=block, source=source, format=format, digest=sha256(raw).digest(),
-                        original_bytes=len(raw), fitted_size=fitted_size,
-                        sent_bytes=None if resize else len(raw), sent_size=source.size,
+                        original_bytes=len(raw), fitted_size=fitted_size, primary_only=primary_only,
+                        sent_bytes=None if primary_only or resize else len(raw), sent_size=source.size,
                     ))
             except (ValueError, OSError, Image.DecompressionBombError) as exc:
                 logger.info("Inline image preparation skipped: type={}", type(exc).__name__)
@@ -212,7 +218,7 @@ def _prepare_copies(
         if not copies:
             return body
 
-        # Fit every oversized still even if an earlier image satisfied the batch byte target.
+        # Required sizing and format conversions apply even when the batch fits the byte budget.
         copies.sort(key=lambda image: image.original_bytes, reverse=True)
         sent_bytes = total_bytes
         steps = ((85, 1.0), (75, 1.0), (65, 1.0), (65, 0.85), (65, 0.75), (65, 0.65), (65, 0.5))

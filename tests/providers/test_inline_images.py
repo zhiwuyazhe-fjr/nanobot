@@ -18,6 +18,8 @@ from nanobot.providers.github_copilot_provider import GitHubCopilotProvider
 from nanobot.providers.openai_compat_provider import OpenAICompatProvider
 from nanobot.providers.registry import ModelAPICapabilities, find_by_name
 from nanobot.providers.xai_grok_provider import XAIGrokProvider
+from nanobot.session.image_attachments import persist_user_image_blocks
+from nanobot.session.manager import Session
 
 
 @pytest.fixture(scope="module")
@@ -41,6 +43,21 @@ def image_blocks():
 
 def _messages(blocks):
     return [{"role": "user", "content": [{"type": "text", "text": "Read these images."}, *blocks]}]
+
+
+def _mpf_jpeg(size, *, hdr_xmp=False, quality=35):
+    red = Image.frombytes("L", size, random.Random(6805).randbytes(size[0] * size[1]))
+    primary = Image.merge("RGB", (red, Image.new("L", size, 110), Image.new("L", size, 35)))
+    gain_map = Image.new("L", (16, 16), 245)
+    xmp = (
+        b'<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        b'<rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" '
+        b'hdrgm:Version="1.0"/></rdf:RDF>'
+    )
+    data = io.BytesIO()
+    primary.save(data, "MPO", save_all=True, append_images=[gain_map], quality=quality,
+                 xmp=xmp if hdr_xmp else b"")
+    return data.getvalue()
 
 
 @pytest.fixture
@@ -241,6 +258,73 @@ async def test_responses_fits_low_byte_images_and_honors_original_detail(image_p
                 assert sent.height == max_edge
                 assert sent.getpixel((0, 0))[-1] == 128
         assert original == png.getvalue()
+    finally:
+        await provider.aclose()
+
+
+@pytest.mark.parametrize(("size", "quality", "detail"), [
+    ((152, 140), 35, "auto"), ((152, 140), 35, "original"), ((2400, 1800), 90, "auto"),
+], ids=["tiny", "original-resolution", "over-budget"])
+async def test_chat_sends_only_the_primary_jpeg_of_an_mpf_still(
+    image_peer, monkeypatch, size, quality, detail,
+):
+    url, requests, _ = image_peer
+    monkeypatch.setenv("NANOBOT_INLINE_IMAGE_MAX_EDGE", "64" if detail == "original" else "2048")
+    monkeypatch.delenv("NANOBOT_INLINE_IMAGE_BYTE_BUDGET", raising=False)
+    original = _mpf_jpeg(size, quality=quality)
+    with Image.open(io.BytesIO(original)) as image:
+        assert image.format == "MPO" and image.n_frames == 2
+    data_url = "data:image/jpeg;base64," + base64.b64encode(original).decode()
+    messages = _messages([{"type": "image_url", "image_url": {"url": data_url, "detail": detail}}])
+    provider = _provider("chat", url, monkeypatch)
+    try:
+        assert (await provider.chat(messages)).content == "answer"
+        sent, = _received_images(requests[0][1])
+        with Image.open(io.BytesIO(sent)) as image:
+            assert image.format == "JPEG" and "mp" not in image.info
+            assert sent.count(b"\xff\xd8") == 1
+            if size == (152, 140):
+                assert image.size == size
+            else:
+                assert max(image.size) <= 2048
+            _, green, blue = image.getpixel((image.width // 2, image.height // 2))
+            assert green > blue + 25  # The secondary image is grayscale.
+        assert messages[0]["content"][-1]["image_url"]["url"] == data_url
+    finally:
+        await provider.aclose()
+
+
+async def test_text_followup_prepares_stored_mpf_and_preserves_animation(image_peer, monkeypatch):
+    url, requests, _ = image_peer
+    original = _mpf_jpeg((152, 140), hdr_xmp=True)
+    with Image.open(io.BytesIO(original)) as image:
+        # Pillow exposes Ultra HDR as JPEG even when it carries a second MPF picture.
+        assert image.format == "JPEG" and "mp" in image.info
+    gif = io.BytesIO()
+    Image.new("RGB", (300, 200), "red").save(
+        gif, "GIF", save_all=True, append_images=[Image.new("RGB", (300, 200), "blue")], duration=100,
+    )
+    blocks = [
+        {"type": "image_url", "image_url": {"url": f"data:image/{mime};base64,{base64.b64encode(raw).decode()}"}}
+        for mime, raw in [("jpeg", original), ("gif", gif.getvalue())]
+    ]
+    session = Session(key="websocket:mpf-followup")
+    session.add_message("user", persist_user_image_blocks(blocks))
+    session.add_message("user", "Continue this topic")
+    monkeypatch.setenv("NANOBOT_INLINE_IMAGE_MAX_EDGE", "256")
+    monkeypatch.delenv("NANOBOT_INLINE_IMAGE_BYTE_BUDGET", raising=False)
+    provider = _provider("chat", url, monkeypatch)
+    try:
+        history = session.get_history()
+        assert (await provider.chat(history)).content == "answer"
+        wire = requests[0][1]
+        assert "Continue this topic" in json.dumps(wire["messages"])
+        photo, animation = _received_images(wire)
+        with Image.open(io.BytesIO(photo)) as image:
+            assert image.format == "JPEG" and "mp" not in image.info
+            assert photo.count(b"\xff\xd8") == 1
+        assert animation == gif.getvalue()
+        assert session.get_history()[0]["content"][0]["image_url"] == blocks[0]["image_url"]
     finally:
         await provider.aclose()
 
