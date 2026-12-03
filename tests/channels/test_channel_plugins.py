@@ -1253,27 +1253,38 @@ def test_channels_login_sets_custom_config_path(monkeypatch, tmp_path):
     assert seen["config_path"] == config_path.resolve()
 
 
-def test_channels_status_sets_custom_config_path(monkeypatch, tmp_path):
+@pytest.mark.parametrize("channels, feishu, websocket", [
+    ({"feishu": {"instances": [{"id": "product", "enabled": True}]}}, "✓", "✓"),
+    ({
+        "feishu": {"enabled": True, "instances": [{"id": "product", "enabled": False}]},
+        "websocket": {"enabled": False},
+    }, "✗", "✗"),
+])
+def test_channels_status_uses_effective_custom_config(monkeypatch, tmp_path, channels, feishu, websocket):
     from typer.testing import CliRunner
 
     from nanobot.cli.commands import app
-    from nanobot.config.schema import Config
 
     runner = CliRunner()
     seen: dict[str, object] = {}
     config_path = tmp_path / "custom-config.json"
+    config_path.write_text(json.dumps({"channels": channels}), encoding="utf-8")
 
-    monkeypatch.setattr("nanobot.config.loader.load_config", lambda config_path=None: Config())
     monkeypatch.setattr(
         "nanobot.config.loader.set_config_path",
         lambda path: seen.__setitem__("config_path", path),
     )
-    monkeypatch.setattr("nanobot.channels.registry.discover_all", lambda: {})
+    monkeypatch.setattr("nanobot.channels.registry.discover_all", lambda: {
+        "feishu": SimpleNamespace(display_name="Feishu"),
+        "websocket": SimpleNamespace(display_name="WebSocket"),
+    })
 
     result = runner.invoke(app, ["channels", "status", "--config", str(config_path)])
 
     assert result.exit_code == 0
     assert seen["config_path"] == config_path.resolve()
+    assert feishu in next(line for line in result.output.splitlines() if "Feishu" in line)
+    assert websocket in next(line for line in result.output.splitlines() if "WebSocket" in line)
 
 
 def test_plugins_list_shows_available_features(monkeypatch):
@@ -1759,6 +1770,38 @@ def test_plugins_disable_rejects_non_channel_and_allows_websocket(monkeypatch, t
     ] is False
 
 
+@pytest.mark.parametrize("bundled", [False, True], ids=["missing-dependency", "bundled-dependency"])
+def test_desktop_channel_enable_and_start_only_use_bundled_dependencies(monkeypatch, tmp_path, bundled):
+    from nanobot.optional_features import (
+        OptionalFeatureError,
+        enable_optional_feature,
+        ensure_enabled_channel_dependencies,
+    )
+
+    (tmp_path / "nanobot-application").touch()
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    config_path = tmp_path / "config.json"
+    dependency = "packaging" if bundled else "nanobot-test-missing-sdk"
+    plugin = _channel_plugin(_FakePlugin, dependencies=(dependency,))
+    _stub_channel_registry(monkeypatch, plugin)
+
+    def no_install(*args, **kwargs):
+        pytest.fail("A channel must not start a package manager in the desktop runtime")
+
+    failures = ensure_enabled_channel_dependencies({plugin.name}, {plugin.name: plugin}, runner=no_install)
+    if bundled:
+        assert not failures
+        result = enable_optional_feature(plugin.name, config_path=config_path, runner=no_install)
+        assert result["last_action"]["enabled"]
+        assert json.loads(config_path.read_text())["channels"][plugin.name]["enabled"]
+    else:
+        assert "desktop app" in failures[plugin.name]
+        with pytest.raises(OptionalFeatureError, match="desktop app") as exc:
+            enable_optional_feature(plugin.name, config_path=config_path, runner=no_install)
+        assert exc.value.status == 409
+        assert not config_path.exists()
+
+
 def test_enable_optional_feature_blocks_install_when_disallowed(monkeypatch, tmp_path):
     from nanobot.optional_features import OptionalFeatureError, enable_optional_feature
 
@@ -1779,9 +1822,11 @@ def test_enable_optional_feature_blocks_install_when_disallowed(monkeypatch, tmp
     assert not config_path.exists()
 
 
-def test_enable_optional_feature_skips_install_when_dependency_present(
+@pytest.mark.parametrize("already_installed", [True, False], ids=["already-present", "new-install"])
+def test_bedrock_enable_requires_restart_only_for_a_new_install(
     monkeypatch,
     tmp_path,
+    already_installed,
 ):
     from nanobot.optional_features import InstallResult, enable_optional_feature
 
@@ -1793,7 +1838,9 @@ def test_enable_optional_feature_skips_install_when_dependency_present(
         "nanobot.optional_features.optional_dependency_groups",
         lambda: {"bedrock": ["boto3>=1.43.0"]},
     )
-    monkeypatch.setattr("nanobot.optional_features.extra_installed", lambda _name, _deps: True)
+    monkeypatch.setattr(
+        "nanobot.optional_features.extra_installed", lambda _name, _deps: already_installed or bool(install_calls),
+    )
 
     def _install_extra(
         name: str,
@@ -1806,11 +1853,11 @@ def test_enable_optional_feature_skips_install_when_dependency_present(
 
     monkeypatch.setattr("nanobot.optional_features.install_extra", _install_extra)
 
-    payload = enable_optional_feature("bedrock", config_path=config_path, allow_install=False)
+    payload = enable_optional_feature("bedrock", config_path=config_path, allow_install=not already_installed)
 
-    assert install_calls == []
+    assert install_calls == ([] if already_installed else ["bedrock"])
     assert payload["last_action"]["message"] == "Enabled feature 'bedrock'"
-    assert payload["requires_restart"] is True
+    assert payload["requires_restart"] is (not already_installed)
     assert not config_path.exists()
 
 

@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef } from "react";
-import { Plus, Search } from "lucide-react";
+import { PlusLargeIcon, Search } from "@/icons";
 import { useTranslation } from "react-i18next";
 import { ProviderIcon } from "@/components/settings/shared/ProviderIcon";
 import { TruncatedTextTooltip } from "@/components/ui/tooltip";
@@ -16,6 +16,7 @@ const PROVIDER_GROUPS = [
 
 
 const PROVIDER_SEARCH_ALIASES: Record<string, string> = {
+  aimlapi_gateway: "AI/ML API",
   anthropic: "claude 克劳德 克勞德",
   deepseek: "深度求索 深度探索",
   zhipu: "智谱 智譜 glm z.ai",
@@ -105,7 +106,7 @@ export function ProviderSearchList({ providers, showBrandLogos, query, onQueryCh
     <div className="shrink-0 overflow-y-auto border-t border-border/50 px-5 py-3 scrollbar-thin scrollbar-track-transparent">
       <button type="button" onClick={onCustom}
         className="flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-left text-sm settings-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-        <Plus className="h-6 w-6 shrink-0 p-0.5 text-muted-foreground" aria-hidden />
+        <PlusLargeIcon className="h-6 w-6 shrink-0 p-0.5 text-muted-foreground" aria-hidden />
         <span className="flex-1">{t("settings.providers.customProvider", { defaultValue: "Custom provider" })}</span>
       </button>
     </div>

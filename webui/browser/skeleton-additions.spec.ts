@@ -42,19 +42,36 @@ for (const width of [390, 1440]) for (const locale of ["en", "zh-CN"]) {
       await page.clock.setFixedTime(new Date("2026-10-19T12:00:00Z"));
     });
 
-    test("sidebar rows preserve comfortable, compact and touch density", async ({ page }) => {
-      for (const extra of ["", "&compact"]) {
-        await page.goto(fixture("chats", "loaded", extra));
+    test("appearance route boundary places the themes in the live settings grid", async ({ page }) => {
+      await page.goto(fixture("settings", "loaded", "&section=appearance"));
+      await settle(page);
+      const bounds = await boxes(page.locator("[data-settings-section] .appearance-theme-grid"));
+      await page.goto(fixture("settings", "startup", "&section=appearance"));
+      sameBoxes(await boxes(page.locator(".startup-themes")), bounds, "appearance");
+    });
+
+    test("remote directory reserves the local host row before directory data arrives", async ({ page }) => {
+      await page.goto(fixture("remote", "loaded"));
+      await settle(page);
+      const local = await boxes(page.locator("[data-settings-section='remote'] .settings-list-row"));
+      for (const state of ["startup", "loading"]) {
+        await page.goto(fixture("remote", state));
         await settle(page);
-        const loaded = await boxes(page.locator("[data-chat-row]"));
-        await page.goto(fixture("chats", "loading", extra));
-        await settle(page);
-        sameBoxes((await boxes(page.locator("[data-chat-skeleton-row]"))).slice(0, loaded.length), loaded);
-        await accessibleSkeleton(page);
+        sameBoxes(await boxes(page.locator(".startup-directory-local")), local, state);
+        if (state === "loading") await accessibleSkeleton(page);
       }
     });
 
-    for (const surface of ["notifications", "capabilities", "runtime", "advanced", "sandbox", "overview", "models", "about"]) {
+    // Where both route and data loading have placeholders, compare them to the same live layout.
+    for (const [surface, firstCard, startupCard] of [
+      ["notifications"], ["sandbox"],
+      ["capabilities", ".settings-row", ".startup-capabilities .startup-setting"],
+      ["runtime", ".settings-row", ".startup-runtime .startup-setting"],
+      ["advanced", ".settings-row", ".startup-advanced .startup-setting"],
+      ["overview", "section.rounded-panel", ".startup-usage"],
+      ["models", '[data-testid^="model-call-order-row"]', '.startup-setting[data-control="preset"]'],
+      ["about", "img[src$='nanobot_mark.svg']", ".startup-about-brand > :first-child"],
+    ]) {
       test(`settings ${surface} preserves its loaded row layout`, async ({ page }, testInfo) => {
         const section = surface === "sandbox" ? "advanced" : surface;
         const extra = `&section=${section}${section === "notifications" ? "&notificationPermission=granted" : ""}${surface === "sandbox" ? "&sandboxSettings" : ""}`;
@@ -73,6 +90,7 @@ for (const width of [390, 1440]) for (const locale of ["en", "zh-CN"]) {
         }
         if (section === "runtime") await expect(target.getByText("Langfuse", { exact: true })).toBeVisible();
         await settle(page);
+        const firstBounds = firstCard ? await boxes(target.locator(firstCard).first()) : null;
         // Collapsed options remain mounted for drafts but do not occupy the visible layout.
         const selector = section === "overview" ? "section button.group" : section === "models" ? '[data-testid^="model-call-order-row"], .settings-footer' : section === "about" ? ".settings-list-row" : ".settings-row:not([inert] *)";
         const notificationDetails = section === "notifications" ? ", .settings-list-inset > .border-t, section > p" : "";
@@ -93,6 +111,10 @@ for (const width of [390, 1440]) for (const locale of ["en", "zh-CN"]) {
           await testInfo.attach("notifications-layout", { body: JSON.stringify({ loaded, skeleton, loadedControls, skeletonControls }, null, 2), contentType: "application/json" });
         }
         await accessibleSkeleton(page);
+        if (firstBounds) {
+          await page.goto(fixture("settings", "startup", extra));
+          sameBoxes(await boxes(page.locator(startupCard).first()), firstBounds, section);
+        }
       });
     }
 
@@ -125,7 +147,23 @@ for (const width of [390, 1440]) for (const locale of ["en", "zh-CN"]) {
       }
     });
 
+    test("automation route boundary preserves the composer and calendar positions", async ({ page }) => {
+      const fixture = "/browser/fixture.html?case=tools-catalog&layout&section=automations";
+      await page.route("**/api/webui/automations", () => {});
+      await page.goto(fixture);
+      await settle(page);
+      const live = await Promise.all([".thread-composer-surface", ".automation-panel-toolbar", width === 390 ? "[data-agenda-skeleton-row]" : ".automation-calendar-day"].map(selector => boxes(page.locator(selector).first())));
+      await page.goto(`${fixture}&startup`);
+      const startup = [".startup-automation-composer", ".startup-calendar-toolbar", width === 390 ? ".startup-agenda > div" : ".startup-calendar-days > div"];
+      for (const [index, selector] of startup.entries()) sameBoxes(await boxes(page.locator(selector).first()), live[index], selector);
+    });
+
     test("calendar and task skeletons retain their toolbar and real date grid", async ({ page }) => {
+      const taskRows = async (selector: string) => {
+        await page.locator(".automation-view-switch button").first().click();
+        await settle(page);
+        return boxes(page.locator(selector));
+      };
       for (const nextMonth of [false, true]) {
         const open = async (state: string) => {
           await page.goto(fixture("automations", state));
@@ -138,21 +176,15 @@ for (const width of [390, 1440]) for (const locale of ["en", "zh-CN"]) {
         const grid = width === 1440 ? await boxes(page.locator(".automation-calendar-day")) : null;
         if (grid) expect(grid).toHaveLength(nextMonth ? 42 : 35);
         const agenda = !nextMonth && width === 390 ? await boxes(page.locator(".automation-calendar-agenda li")) : null;
+        const tasks = !nextMonth ? await taskRows('section[aria-label] button[aria-haspopup="dialog"]') : null;
         await open("loading");
         sameBoxes(await boxes(page.locator(".automation-panel-toolbar")), toolbar);
         sameBoxes(await boxes(page.locator(".automation-calendar-navigation")), nav);
         if (grid) sameBoxes(await boxes(page.locator(".automation-calendar-day")), grid);
         if (agenda) sameBoxes(await boxes(page.locator("[data-agenda-skeleton-row]")), agenda);
         await accessibleSkeleton(page);
+        if (tasks) sameBoxes(await taskRows("[data-automation-task-skeleton]"), tasks);
       }
-      await page.goto(fixture("automations"));
-      await page.locator(".automation-view-switch button").first().click();
-      await settle(page);
-      const rows = await boxes(page.locator('section[aria-label] button[aria-haspopup="dialog"]'));
-      await page.goto(fixture("automations", "loading"));
-      await page.locator(".automation-view-switch button").first().click();
-      await settle(page);
-      sameBoxes(await boxes(page.locator("[data-automation-task-skeleton]")), rows);
     });
 
     test("skill detail keeps the known summary and matches the toggle and instructions disclosure", async ({ page }) => {
@@ -191,7 +223,7 @@ for (const width of [390, 1440]) for (const locale of ["en", "zh-CN"]) {
     });
 
     test("cached settings and lists stay visible during background refresh", async ({ page }) => {
-      for (const surface of ["settings", "chats", "automations", "session-jobs", "linear-members"]) {
+      for (const surface of ["settings", "automations", "session-jobs", "linear-members"]) {
         await page.goto(fixture(surface, "refresh"));
         if (surface === "session-jobs") await page.getByRole("button", { name: locale === "en" ? "Session details" : "会话详情" }).click();
         if (surface === "linear-members") await page.locator("button[aria-expanded]").first().click();

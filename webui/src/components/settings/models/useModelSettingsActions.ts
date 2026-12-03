@@ -1,11 +1,7 @@
 import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import type { TFunction } from "i18next";
 
-import type {
-  ApplySettingsPayload,
-  MaybeRestartHostEngine,
-  PendingRestartSections,
-} from "@/components/settings/contracts";
+import type { ApplySettingsPayload } from "@/components/settings/contracts";
 import { agentDraftFromPayload } from "@/components/settings/models/ModelsSettings";
 import { modelAPISelection } from "@/components/settings/models/modelAPI";
 import type { RequestParameterDraft } from "@/components/settings/models/ProviderParameterFields";
@@ -60,8 +56,6 @@ interface ModelSettingsActionsOptions {
   client: NanobotClient;
   t: TFunction;
   applyPayload: ApplySettingsPayload;
-  maybeRestartHostEngine: MaybeRestartHostEngine;
-  setPendingRestartSections: Dispatch<SetStateAction<PendingRestartSections>>;
   setError: Dispatch<SetStateAction<string | null>>;
   onModelNameChange: (modelName: string | null) => void;
   remoteBrowserAccess: boolean;
@@ -77,8 +71,6 @@ export function useModelSettingsActions({
   client,
   t,
   applyPayload,
-  maybeRestartHostEngine,
-  setPendingRestartSections,
   setError,
   onModelNameChange,
   remoteBrowserAccess,
@@ -169,6 +161,15 @@ export function useModelSettingsActions({
     setError((reason as Error).message);
   };
 
+  // A display-only snapshot of the submitted fields, not a settings payload:
+  // provider credentials, request overrides and runtime facts stay with their owners.
+  const previewPreset = (previousName: string | null) => state.setPresetPreview({ previousName, preset: {
+    name: form.modelPreset.trim(), provider: form.provider, model: form.model,
+    context_window_tokens: form.contextWindowTokens, max_tokens: form.maxTokens,
+    temperature: form.temperature, reasoning_effort: form.reasoningEffort || null,
+    is_default: false, active: false,
+  } });
+
   const saveModelSettings = async () => {
     if (
       !settings ||
@@ -203,6 +204,7 @@ export function useModelSettingsActions({
       }
       setModelPresetNameError(null);
       setModelConfigurationSaving(true);
+      previewPreset(null);
       try {
         const result = await createModelConfiguration(client, {
           name,
@@ -241,6 +243,7 @@ export function useModelSettingsActions({
       } catch (err) {
         handlePresetSaveError(err);
       } finally {
+        state.setPresetPreview(null);
         setModelConfigurationSaving(false);
       }
       return false;
@@ -259,6 +262,7 @@ export function useModelSettingsActions({
     }
     setModelPresetNameError(null);
     const reasoningEffort = form.reasoningEffort || null;
+    previewPreset(selectedPreset.name);
     setSaving(true);
     try {
       const result = await updateModelConfiguration(client, {
@@ -305,6 +309,7 @@ export function useModelSettingsActions({
       handlePresetSaveError(err);
       return false;
     } finally {
+      state.setPresetPreview(null);
       setSaving(false);
     }
   };
@@ -435,6 +440,7 @@ export function useModelSettingsActions({
     }
     setSaving(true);
     setModelPresetDeleteError(null);
+    state.setPresetPreview({ previousName: modelPresetPendingDelete.name, preset: null });
     try {
       const payload = await deleteModelConfiguration(client, modelPresetPendingDelete.name);
       applyPayload(payload, { preserveCapabilityForms: true });
@@ -444,6 +450,7 @@ export function useModelSettingsActions({
       setModelPresetDeleteError(err instanceof Error ? err.message : String(err));
       return false;
     } finally {
+      state.setPresetPreview(null);
       setSaving(false);
     }
   };
@@ -489,10 +496,6 @@ export function useModelSettingsActions({
       }
       const payload = await updateProviderSettings(client, update);
       applyPayload(payload, { preserveAgentForm: true, preserveCapabilityForms: true });
-      if (payload.requires_restart) {
-        setPendingRestartSections((prev) => ({ ...prev, image: true }));
-      }
-      await maybeRestartHostEngine(payload);
       setProviderForms((prev) => {
         const next = { ...prev };
         delete next[providerName];

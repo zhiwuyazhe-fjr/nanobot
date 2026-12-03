@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ChevronDown, Loader2 } from "lucide-react";
+import { LoadingRing } from "@/components/ui/loading-ring";
+import { ChevronDown } from "@/icons";
 import { useTranslation } from "react-i18next";
 
 import { channelUiPresentation } from "@/channel-plugins/registry";
@@ -192,7 +193,7 @@ export function ChannelInstancesPanelView({
                     </button>
                   ) : null}
                   {toggling ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" aria-hidden />
+                    <LoadingRing className="h-3.5 w-3.5 text-muted-foreground" />
                   ) : null}
                   <ToggleButton
                     checked={checked}
@@ -255,7 +256,7 @@ export function ChannelInstancesPanelView({
                             disabled={savingFields || Boolean(pendingToggle)}
                           >
                             {savingFields ? (
-                              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden />
+                              <LoadingRing className="mr-1.5 h-3.5 w-3.5" />
                             ) : null}
                             {tx("settings.channels.saveSettings", "Save settings")}
                           </Button>
@@ -377,7 +378,7 @@ function ChannelInstanceAvatar({
           onError={onLogoError}
         />
       ) : Icon ? (
-        <Icon className="h-5 w-5" strokeWidth={2.25} />
+        <Icon className="h-5 w-5" />
       ) : (
         initials
       )}

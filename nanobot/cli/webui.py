@@ -7,7 +7,6 @@ import typer
 from pydantic import ValidationError
 from rich.console import Console
 
-from nanobot.cli import terminal as cli_terminal
 from nanobot.cli.dock import dock_icon, request_gateway_icon
 from nanobot.cli.runtime_config import (
     _print_config_error,
@@ -15,13 +14,13 @@ from nanobot.cli.runtime_config import (
     _provider_setup_error,
     _validate_session_storage,
 )
+from nanobot.cli.tty import ensure_interactive_tty_mode
 from nanobot.cli.webui_support import (
     _attach_to_background_gateway,
     _confirm_webui_action,
     _ensure_local_webui_channel,
     _gateway_health_ready,
     _host_for_local_browser,
-    _load_webui_setup_config,
     _open_webui_browser,
     _prepare_webui_bundle_for_gateway,
     _print_foreground_port_conflict,
@@ -96,7 +95,8 @@ def webui(
     ),
 ) -> None:
     """Prepare the local WebUI, start the gateway, and open the browser workbench."""
-    from nanobot.config.loader import resolve_config_env_vars, save_config
+    from nanobot.config.errors import ConfigLoadError
+    from nanobot.config.loader import load_config_for_setup, resolve_config_env_vars, save_config
     from nanobot.gateway import (
         GatewayClientLease,
         GatewayInstance,
@@ -111,7 +111,7 @@ def webui(
     if detach and dev:
         raise typer.BadParameter("--detach cannot keep a Vite development server alive")
 
-    cli_terminal._ensure_interactive_tty_mode()
+    ensure_interactive_tty_mode()
     config_path = _resolve_webui_config_path(config)
     if background:
         import shlex
@@ -130,11 +130,13 @@ def webui(
             "  [cyan]nanobot webui --config " + shlex.quote(str(config_path)) + "[/cyan]"
         )
         raise typer.Exit(1)
-    created_config = not config_path.exists()
-    if created_config:
+    if not config_path.exists():
         _confirm_webui_action("Set up nanobot and open WebUI on this device?", yes=yes)
-
-    setup_config = _load_webui_setup_config(config_path)
+    try:
+        setup_config, created_config = load_config_for_setup(config_path)
+    except ConfigLoadError as exc:
+        _print_config_error(exc)
+        raise typer.Exit(1) from exc
     if workspace:
         setup_config.agents.defaults.workspace = workspace
 
@@ -224,21 +226,25 @@ def webui(
         if not no_open:
             _open_webui_browser(url, wait=False)
 
-    gateway_ready = _gateway_health_ready(runtime_config.gateway.host, effective_gateway_port)
-    webui_ready = _webui_endpoint_reachable(webui_url)
-    existing_gateway = gateway_ready and webui_ready
-    if not existing_gateway:
-        gateway_port_taken = gateway_ready or _tcp_endpoint_reachable(
-            _host_for_local_browser(runtime_config.gateway.host),
-            effective_gateway_port,
+    from concurrent.futures import ThreadPoolExecutor
+
+    # The two listeners are independent; a cold launch need not wait for both timeouts in series.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        gateway_probe = pool.submit(
+            _tcp_endpoint_reachable, _host_for_local_browser(runtime_config.gateway.host), effective_gateway_port,
         )
-        if gateway_port_taken or webui_ready:
-            _print_foreground_port_conflict(
-                webui_url=webui_url,
-                gateway_host=runtime_config.gateway.host,
-                gateway_port=effective_gateway_port,
-            )
-            raise typer.Exit(1)
+        webui_ready = _webui_endpoint_reachable(webui_url)
+        gateway_port_taken = gateway_probe.result()
+    existing_gateway = gateway_port_taken and webui_ready and _gateway_health_ready(
+        runtime_config.gateway.host, effective_gateway_port,
+    )
+    if not existing_gateway and (gateway_port_taken or webui_ready):
+        _print_foreground_port_conflict(
+            webui_url=webui_url,
+            gateway_host=runtime_config.gateway.host,
+            gateway_port=effective_gateway_port,
+        )
+        raise typer.Exit(1)
 
     if detach:
         status = runtime.status()

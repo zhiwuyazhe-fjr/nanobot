@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Download, Loader2, RotateCcw } from "lucide-react";
+import { LoadingRing } from "@/components/ui/loading-ring";
+import { Download, RotateCcw } from "@/icons";
 import { useTranslation } from "react-i18next";
 
 import type { ChannelFeatureAction } from "@/channel-plugins/types";
@@ -22,7 +23,8 @@ export function ChannelCatalogRow({
   showBrandLogos,
   onSelect,
   actionKey,
-  restartRequired = false,
+  installationPending = false,
+  channelPending = false,
   onAction,
   onRestart,
   isRestarting = false,
@@ -31,7 +33,8 @@ export function ChannelCatalogRow({
   showBrandLogos: boolean;
   onSelect: (trigger: HTMLButtonElement | null, connect?: boolean) => void;
   actionKey: string | null;
-  restartRequired?: boolean;
+  installationPending?: boolean;
+  channelPending?: boolean;
   onAction: ChannelFeatureAction;
   onRestart?: () => void;
   isRestarting?: boolean;
@@ -45,7 +48,9 @@ export function ChannelCatalogRow({
   const installing = actionKey === `install:${feature.name}`;
   const checked = alwaysEnabled || (pendingChecked ?? feature.enabled);
   const anyActionBusy = Boolean(actionKey);
-  const actionsDisabled = restartRequired || isRestarting;
+  const restartRequired = installationPending || channelPending;
+  // A failed live reload can be repaired in setup; only a pending installation blocks editing.
+  const actionsDisabled = installationPending || isRestarting;
   const showInstallRestartHint = feature.install_supported && actionsDisabled;
   const installButtonRef = useRef<HTMLButtonElement | null>(null);
   const toggleRef = useRef<HTMLButtonElement | null>(null);
@@ -127,13 +132,13 @@ export function ChannelCatalogRow({
                   onAction("enable", feature.name, { installOnly: true, confirmed: true });
                 }}>
                 {installing
-                  ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+                  ? <LoadingRing className="h-3.5 w-3.5" />
                   : <Download className="h-3.5 w-3.5" aria-hidden />}
                 <span className="sr-only">{tx("settings.channels.install", "Install")}</span>
               </Button>
             </span>
           </HoverHint>
-        ) : feature.restart_pending ? (
+        ) : restartRequired ? (
           <HoverHint content={t("settings.channels.restartRequired")}>
             <Button type="button" variant="outline" size="icon"
               className={CHANNEL_ACTION_CLASS}
@@ -142,12 +147,12 @@ export function ChannelCatalogRow({
               disabled={isRestarting || anyActionBusy || !onRestart}
               onClick={onRestart}>
               {isRestarting
-                ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+                ? <LoadingRing className="h-3.5 w-3.5" />
                 : <RotateCcw className="h-3.5 w-3.5" aria-hidden />}
             </Button>
           </HoverHint>
         ) : null}
-        {!feature.restart_pending && (feature.installed || feature.enabled) ? (
+        {!restartRequired && (feature.installed || feature.enabled) ? (
           <ToggleButton ref={toggleRef} checked={checked}
             label={checked ? tx("settings.values.on", "On") : tx("settings.values.off", "Off")}
             disabled={alwaysEnabled || actionsDisabled || anyActionBusy}

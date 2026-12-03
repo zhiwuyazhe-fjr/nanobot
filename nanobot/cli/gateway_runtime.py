@@ -25,9 +25,9 @@ from nanobot.agent.tools.registry import ToolRegistry
 from nanobot.bus.events import OutboundMessage
 from nanobot.bus.outbound_events import TurnFailureNotice
 from nanobot.bus.queue import MessageBus
-from nanobot.cli import terminal as cli_terminal
 from nanobot.cli.dock import watch_gateway_icon
 from nanobot.cli.runtime_config import _migrate_cron_store
+from nanobot.cli.tty import ensure_interactive_tty_mode
 from nanobot.cli.webui_support import (
     _gateway_health_bind_note,
     _gateway_health_url,
@@ -50,7 +50,6 @@ from nanobot.session.keys import HEARTBEAT_SESSION_KEY
 from nanobot.session.manager import SessionManager
 from nanobot.utils.evaluator import evaluate_response, resolve_evaluator_prompt
 from nanobot.utils.helpers import sync_workspace_templates
-from nanobot.utils.token_encoding import warmup_token_encoding
 from nanobot.webui.build import BuildMode
 from nanobot.webui.context_source_hook import create_context_source_hook
 from nanobot.webui.dev import WebUIDevError, WebUIDevServer
@@ -458,6 +457,7 @@ def _run_claimed_gateway(
     from nanobot.cron.service import CronJobSkippedError, CronService
     from nanobot.cron.session_turns import is_bound_cron_job
     from nanobot.cron.types import CronJob, CronRunResult
+    from nanobot.gateway.idle_vocabulary import watch_idle_vocabulary
     from nanobot.llm_usage import record_llm_call
     from nanobot.llm_usage.context import llm_usage_source
     from nanobot.prompt_assembly import build_context_builder
@@ -496,7 +496,6 @@ def _run_claimed_gateway(
         raise typer.Exit(1)
 
     console.print(f"{__logo__} Starting nanobot gateway version {__version__} on port {port}...")
-    warmup_token_encoding()
     _prepare_webui_bundle_for_gateway(
         config,
         mode=webui_bundle_mode,
@@ -734,6 +733,15 @@ def _run_claimed_gateway(
             registry=tools,
         )
 
+    from nanobot.agent.web_runtime import apply_web_fields
+    from nanobot.config.loader import load_config
+    from nanobot.webui.settings_apply import SettingsApplyState
+
+    load_saved_config = partial(load_config, Path(config_path))
+    apply_state = SettingsApplyState(
+        load_saved_config(), agent.settings_store.apply_config,
+        partial(apply_web_fields, active=config, registry=tools, config_path=Path(config_path)),
+    )
     channels = ChannelManager(
         config,
         bus,
@@ -742,6 +750,8 @@ def _run_claimed_gateway(
         local_trigger_store=trigger_store,
         webui_runtime_model_name=_webui_runtime_model_name,
         webui_refresh_runtime_config=_webui_refresh_runtime_config,
+        settings_store=agent.settings_store,
+        webui_apply_state=apply_state,
         webui_cron_pending_job_ids=agent.pending_cron_job_ids_for_session,
         webui_local_trigger_pending_ids=agent.pending_local_trigger_ids_for_session,
         webui_static_dist=webui_static_dist,
@@ -757,6 +767,15 @@ def _run_claimed_gateway(
         enqueue_if_idle=agent.enqueue_if_idle,
         config_path=Path(config_path),
     )
+
+    async def _config_file_changed() -> None:
+        agent.invalidate_runtime_config()
+        try:
+            await apply_state.file_changed(load_saved_config, _webui_image_generation_reload)
+        except Exception:
+            # An editor may leave an invalid or incomplete file. Keep the running
+            # configuration and the watcher so the next valid save can recover.
+            logger.exception("Could not apply the changed gateway configuration")
 
     async def _pick_heartbeat_target() -> tuple[str, str]:
         archived_keys = await ensure_webui_session_archives(session_manager.state)
@@ -917,7 +936,7 @@ def _run_claimed_gateway(
         shutdown_task: asyncio.Task[Any] | None = None
         runtime_tasks: asyncio.Future[list[Any]] | None = None
         shutdown_event = asyncio.Event()
-        cli_terminal._ensure_interactive_tty_mode()
+        ensure_interactive_tty_mode()
         restore_shutdown_handlers = _install_gateway_shutdown_handlers(
             asyncio.get_running_loop(),
             shutdown_event,
@@ -961,16 +980,19 @@ def _run_claimed_gateway(
                 asyncio.create_task(
                     watch_config_file(
                         Path(config_path),
-                        lambda: agent.invalidate_runtime_config(),
+                        _config_file_changed,
                     ),
                     name="nanobot-config-watcher",
                 ),
                 asyncio.create_task(_run_agent(), name="nanobot-agent-loop"),
+                asyncio.create_task(watch_idle_vocabulary(
+                    bus, lambda: agent.settings_store.current.session_ttl_minutes, agent.maintenance,
+                ), name="nanobot-idle-vocabulary"),
                 asyncio.create_task(channels.start_all(), name="nanobot-channels"),
                 asyncio.create_task(
                     run_local_trigger_queue(
                         store=trigger_store,
-                        submit_turn=agent.submit_local_trigger_turn,
+                        submit_turn=agent.submit_automation_turn,
                         is_channel_enabled=lambda name: channels.get_channel(name) is not None,
                         admission=bus.admission,
                     ),

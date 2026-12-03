@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Trash2, TriangleAlert } from "lucide-react";
+import { Check, ChevronDown, Trash2, TriangleAlert } from "@/icons";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -40,7 +40,7 @@ function toastDurationMs(notice: Pick<ToastNotice, "action">) {
 }
 
 type ToastEntry = ToastNotice & { id: number; step: number };
-const ToastContext = createContext<((notice: ToastNotice) => void) | null>(null);
+const ToastContext = createContext<((notice: ToastNotice) => ToastController) | null>(null);
 export const useToast = () => useContext(ToastContext);
 
 const ToastHostContext = createContext<{ collisionBoundary: HTMLElement | null; unavailable: boolean }>({ collisionBoundary: null, unavailable: false });
@@ -131,7 +131,7 @@ function ToastCard({ notice, step, paused, unavailable, onAction, onSecondaryAct
           data-toast-tone={tone}
           data-toast-timed={persistent ? "false" : "true"}
         >
-          <Icon aria-hidden="true" size={15} strokeWidth={2} className="shrink-0" />
+          <Icon aria-hidden="true" size={15} className="shrink-0" />
           <div role={tone === "error" ? "alert" : "status"} className="min-w-0 truncate text-sm leading-5">
             <span className={detail ? "text-muted-foreground" : "font-medium"}>{message}</span>
             {detail && <><span className="inline-block w-1.5"> </span><span className="font-medium">{detail}</span></>}
@@ -264,18 +264,6 @@ export function ToastProvider({ children, scopeKey }: { children: ReactNode; sco
   // Late callbacks retain the old queue, not the new conversation's viewport.
   const live = useMemo(() => new Map<number, ToastEntry>(), [scopeKey]);
   const [, publish] = useReducer((version: number) => version + 1, 0);
-  const show = useCallback((notice: ToastNotice) => {
-    if (notice.dedupeKey && !notice.onExpire && (!notice.action || notice.persistent)) {
-      for (const [id, entry] of live) {
-        if (entry.dedupeKey === notice.dedupeKey && !entry.onExpire && (!entry.action || entry.persistent)) {
-          live.delete(id);
-        }
-      }
-    }
-    const entry = { ...notice, id: ++nextId.current, step: 0 };
-    live.set(entry.id, entry);
-    publish();
-  }, [live]);
   const update = useCallback((entry: ToastEntry, next: ToastNotice) => {
     const current = live.get(entry.id);
     if (!current || current.step !== entry.step) return;
@@ -288,6 +276,18 @@ export function ToastProvider({ children, scopeKey }: { children: ReactNode; sco
     live.delete(entry.id);
     publish();
   }, [live]);
+  const show = useCallback((notice: ToastNotice): ToastController => {
+    if (notice.dedupeKey && !notice.onExpire && (!notice.action || notice.persistent)) {
+      for (const [id, entry] of live) {
+        if (entry.dedupeKey === notice.dedupeKey && !entry.onExpire && (!entry.action || entry.persistent)) live.delete(id);
+      }
+    }
+    const entry = { ...notice, id: ++nextId.current, step: 0 };
+    live.set(entry.id, entry);
+    publish();
+    // A late acknowledgement cannot replace a notice the user already acted on.
+    return { update: next => update(entry, next), dismiss: () => dismiss(entry) };
+  }, [dismiss, live, update]);
   const finish = useCallback((entry: ToastEntry, reason: ToastFinishReason) => {
     const current = live.get(entry.id);
     if (!current || current.step !== entry.step) return;

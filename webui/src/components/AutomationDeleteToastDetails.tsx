@@ -1,16 +1,15 @@
 import type { TFunction } from "i18next";
-import { MessageSquare } from "lucide-react";
+import { MessageSquare } from "@/icons";
 import { useTranslation } from "react-i18next";
 
 import { Button } from "@/components/ui/button";
 import { currentLocale } from "@/i18n";
 import { fmtDateTime } from "@/lib/format-time";
-import type { SessionAutomationJob } from "@/lib/types";
+import type { SessionAutomationJob, SessionDeleteItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import type { SidebarDeleteItem } from "@/components/ChatList";
 
 export interface AutomationDeleteSessionGroup {
-  item: SidebarDeleteItem;
+  item: SessionDeleteItem;
   jobs: SessionAutomationJob[];
 }
 
@@ -33,7 +32,6 @@ export function AutomationDeleteToastDetails({
               <MessageSquare
                 aria-hidden="true"
                 className="h-3.5 w-3.5 shrink-0 text-muted-foreground/80"
-                strokeWidth={1.8}
               />
               <span className="min-w-0 truncate text-[13px] font-medium leading-5 text-foreground">
                 {item.label}

@@ -42,7 +42,9 @@ GENERATION_HISTORY_KEYS = frozenset({
     "_stopped_at_iteration_limit", "webui_recovery",
     "pending_user_turn", "pending_user_followups", "runtime_checkpoint", EDIT_RECEIPT_KEY,
 })
-_FORK_IDENTITY_KEYS = {PARENT_SESSION_KEY, SESSION_TYPE_KEY, "session_handle", "title", "title_user_edited"}
+_FORK_IDENTITY_KEYS = {
+    PARENT_SESSION_KEY, SESSION_TYPE_KEY, "session_handle", "title", "title_user_edited", "_compaction_route",
+}
 
 
 def _text_preview(content: object) -> str:
@@ -212,7 +214,8 @@ class Session:
         # Avoid starting mid-turn when possible, except for proactive
         # assistant deliveries that the user may be replying to.
         for i, message in enumerate(sliced):
-            if message.get("role") == "user":
+            # A checkpoint anchors its unsummarized suffix; a shortcut does not.
+            if message.get("role") == "user" and not message.get("_command"):
                 start = i
                 if i > 0 and sliced[i - 1].get("_channel_delivery"):
                     start = i - 1

@@ -1,4 +1,4 @@
-import { ChevronLeft } from "lucide-react";
+import { ChevronLeft } from "@/icons";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogLayoutContext, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -77,6 +77,8 @@ interface SettingsPageProps {
   onLogout?: () => void;
   isRestarting: boolean;
   hostChromeInset: boolean;
+  hideHostSwitcher?: boolean;
+  hideBackButton?: boolean;
 }
 
 export function SettingsPage({
@@ -97,6 +99,8 @@ export function SettingsPage({
   onLogout,
   isRestarting,
   hostChromeInset,
+  hideHostSwitcher = false,
+  hideBackButton = false,
 }: SettingsPageProps) {
   const { client, webuiCapabilities } = useClient();
   const [dialogLayoutAnchor, setDialogLayoutAnchor] = useState<HTMLDivElement | null>(null);
@@ -130,7 +134,6 @@ export function SettingsPage({
     localPrefs,
     modelDirty,
     networkSafetyDirty,
-    pendingRestartSections: controllerPendingRestartSections,
     remoteBrowserAccess,
     restartViaSettingsSurface,
     selectSection: selectSectionNow,
@@ -197,9 +200,7 @@ export function SettingsPage({
     return () => registerExitGuard?.(null);
   }, [registerExitGuard, requestExit]);
   const backToChat = () => registerExitGuard ? onBackToChat() : requestExit(onBackToChat);
-  const pendingRestartSections = showSidebar
-    ? { runtime: false, image: false, browser: false }
-    : controllerPendingRestartSections;
+  const sectionPending = (section: string) => !showSidebar && Boolean(settings?.restart_required_sections.includes(section));
 
   const runtimeConfiguration = (page: RuntimeConfigPage) => settings && (
     <RuntimeConfigSettings page={page} settings={settings} state={controller.runtimeConfigState} client={client}
@@ -219,7 +220,7 @@ export function SettingsPage({
           onSave={capabilityActions.saveNetworkSafetySettings}
           onRestart={restartViaSettingsSurface}
           isRestarting={restartInProgress}
-          requiresRestartPending={pendingRestartSections.runtime}
+          requiresRestartPending={!showSidebar && settings.restart_required_reasons.includes("tools.webui_allow_local_service_access")}
         />
       ) : null}
     </RuntimeConfigSettings>
@@ -230,6 +231,9 @@ export function SettingsPage({
     switch (section) {
       case "capabilities": {
         const state = controller.runtimeConfigState;
+        const pending = activeSection === "capabilities"
+          ? ["image", "browser", "voice"].some(sectionPending)
+          : sectionPending(activeSection);
         const toggleRuntime = (path: string, enabled: boolean) => {
           const field = RUNTIME_CONFIG_FIELDS.find((item) => item.path === path);
           if (field) state.change(field, enabled);
@@ -238,7 +242,7 @@ export function SettingsPage({
           <section className="settings-stack">
             <div className="settings-section-heading">
               <SettingsSectionTitle>{t("settings.nav.capabilities")}</SettingsSectionTitle>
-              {!showSidebar && settings.requires_restart ? <RestartRequiredNotice message={t("settings.status.savedRestartApply")}
+              {pending ? <RestartRequiredNotice message={t("settings.status.savedRestartApply")}
                 onRestart={restartViaSettingsSurface} isRestarting={restartInProgress} /> : null}
             </div>
             <SettingsFeature onClose={() => { void controller.imageEdits.commit(); }} title={t("settings.rows.imageGeneration")} enabled={capabilityState.imageGenerationForm.enabled}
@@ -291,6 +295,7 @@ export function SettingsPage({
               form={modelState.form}
               setForm={modelState.setForm}
               editingPresetName={modelState.modelPresetEditingName}
+              presetPreview={modelState.presetPreview}
               imageInputPreset={imageInputPresetFromFocus(focusTarget)}
               presetNameError={modelState.modelPresetNameError}
               error={error}
@@ -402,7 +407,7 @@ export function SettingsPage({
               showBrandLogos={localPrefs.brandLogos}
               onRestart={restartViaSettingsSurface}
               isRestarting={restartInProgress}
-              requiresRestartPending={pendingRestartSections.image}
+              requiresRestartPending={sectionPending("image")}
             >
               {capabilityState.imageGenerationForm.enabled ? runtimeConfiguration("image") : null}
             </ImageGenerationSettings>
@@ -424,7 +429,7 @@ export function SettingsPage({
             showBrandLogos={localPrefs.brandLogos}
             onRestart={restartViaSettingsSurface}
             isRestarting={restartInProgress}
-            requiresRestartPending={pendingRestartSections.browser}
+            requiresRestartPending={sectionPending("voice")}
           />
         );
       case "browser":
@@ -456,7 +461,7 @@ export function SettingsPage({
               showBrandLogos={localPrefs.brandLogos}
               onRestart={restartViaSettingsSurface}
               isRestarting={restartInProgress}
-              requiresRestartPending={pendingRestartSections.browser}
+              requiresRestartPending={sectionPending("browser")}
               olostepFeature={featureCatalog.find((feature) => feature.name === "olostep")}
               olostepInstalling={systemState.nanobotFeatureAction === "enable:olostep"}
               capabilityError={systemState.nanobotFeaturesError}
@@ -475,7 +480,7 @@ export function SettingsPage({
               settings={settings}
               onRestart={showSidebar ? undefined : restartViaSettingsSurface}
               isRestarting={restartInProgress}
-              requiresRestartPending={pendingRestartSections.runtime}
+              requiresRestartPending={sectionPending("runtime")}
               langfuseFeature={featureCatalog.find((feature) => feature.name === "langfuse")}
               capabilitiesLoading={systemState.nanobotFeaturesLoading}
               capabilityAction={systemState.nanobotFeatureAction}
@@ -515,9 +520,9 @@ export function SettingsPage({
             chatAppsDocsUrl={settings?.docs?.chat_apps_url}
             showBrandLogos={localPrefs.brandLogos}
             error={systemState.nanobotFeaturesError}
-            requiresRestartPending={pendingRestartSections.runtime}
+            restartReasons={settings?.restart_required_reasons ?? []}
             onAction={systemActions.handleNanobotFeatureAction}
-            onFeaturesUpdate={systemState.setNanobotFeatures}
+            onFeaturesUpdate={systemActions.applyFeatureAction}
             onDismissStatus={() => {
               systemState.setNanobotFeaturesError(null);
             }}
@@ -552,7 +557,7 @@ export function SettingsPage({
               customMcpForm={systemState.customMcpForm}
               mcpConfigImport={systemState.mcpConfigImport}
               showBrandLogos={localPrefs.brandLogos}
-              requiresRestartPending={pendingRestartSections.runtime}
+              requiresRestartPending={!showSidebar && Boolean(settings?.restart_required_reasons.includes("mcp"))}
               onQueryChange={systemState.setAppsQuery}
               onCliAction={systemActions.handleCliAppAction}
               onMcpAction={systemActions.handleMcpPresetAction}
@@ -629,6 +634,7 @@ export function SettingsPage({
   };
   // Appearance reads only browser-local preferences, not the gateway settings snapshot.
   const appsSection = isAppsSection(activeSection);
+  const breadcrumbPage = !showSidebar && (appsSection || activeSection === "automations");
   const catalogSearch = activeSection === "skills" ? skillsSearch.search
     : activeSection === "channels" ? {
       type: "search",
@@ -643,10 +649,29 @@ export function SettingsPage({
   const localSection = activeSection === "appearance";
   const sectionReady = localSection || settings !== null || activeSection === "skills" || activeSection === "apps"
     || activeSection === "channels" || activeSection === "automations";
+  const sectionKey = appsSection ? "apps" : activeSection;
+  const initialSectionKeyRef = useRef(sectionKey);
+  const animateSectionSwitch = sectionKey !== initialSectionKeyRef.current;
+
+  const sidebarNode = showSidebar ? (
+    <SettingsSidebar
+      activeSection={activeSection}
+      onSelectSection={selectSection}
+      onBackToChat={backToChat}
+      onLogout={onLogout ? () => requestExit(onLogout) : undefined}
+      hostChromeInset={hostChromeInset}
+      onRestart={settings ? restartViaSettingsSurface : undefined}
+      isRestarting={restartInProgress}
+      restartPending={settings?.requires_restart}
+      isNativeHost={(settings?.surface ?? settings?.runtime_surface) === "native"}
+      hideHostSwitcher={hideHostSwitcher}
+      hideBackButton={hideBackButton}
+    />
+  ) : null;
 
   return (
     <DialogLayoutContext.Provider value={dialogLayoutAnchor}>
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-settings-canvas lg:flex-row">
+    <div className="zen-surface-enter flex min-h-0 flex-1 flex-col overflow-hidden bg-settings-canvas">
       <Dialog open={pendingExit !== null} onOpenChange={(open) => { if (!open) setPendingExit(null); }}>
         <DialogContent showCloseButton={false}>
           <DialogHeader>
@@ -659,19 +684,6 @@ export function SettingsPage({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      {showSidebar ? (
-        <SettingsSidebar
-          activeSection={activeSection}
-          onSelectSection={selectSection}
-          onBackToChat={backToChat}
-          onLogout={onLogout ? () => requestExit(onLogout) : undefined}
-          hostChromeInset={hostChromeInset}
-          onRestart={settings ? restartViaSettingsSurface : undefined}
-          isRestarting={restartInProgress}
-          restartPending={settings?.requires_restart}
-          isNativeHost={(settings?.surface ?? settings?.runtime_surface) === "native"}
-        />
-      ) : null}
 
       <ModelPresetDeleteDialog
         preset={modelState.modelPresetPendingDelete}
@@ -755,23 +767,33 @@ export function SettingsPage({
       />
 
       <div
+        data-settings-scrollport=""
         className={cn(
           "min-w-0 flex-1 overflow-y-auto bg-settings-canvas [scrollbar-gutter:stable]",
-          !showSidebar && (appsSection || activeSection === "automations") && "sm:[scrollbar-gutter:stable_both-edges]",
+          breadcrumbPage && "sm:[scrollbar-gutter:stable_both-edges]",
         )}
       >
         <div
-          key={appsSection ? "apps" : activeSection}
+          className={cn(
+            showSidebar
+              ? "mx-auto flex w-full max-w-[960px] flex-col lg:flex-row lg:items-start lg:gap-8 lg:px-6"
+              : "w-full",
+          )}
+        >
+        {sidebarNode}
+        <div
+          key={sectionKey}
           data-testid="settings-section-transition"
+          data-animate-section={animateSectionSwitch ? "true" : undefined}
           ref={setDialogLayoutAnchor}
           data-settings-section={activeSection}
           data-main-navigation-expanded={mainNavigationExpanded}
           className={cn(
-            "mx-auto w-full animate-in fade-in-0 slide-in-from-bottom-1 py-6 duration-200 ease-out",
-            "motion-reduce:animate-none sm:py-8 lg:py-12",
+            "zen-settings-section-enter w-full min-w-0 py-6",
+            showSidebar ? "flex-1 sm:py-8 lg:py-10" : "mx-auto sm:py-8 lg:py-12",
             "settings-grid",
-            activeSection === "about" && "flex min-h-full flex-col",
             !showSidebar && "settings-feature-page",
+            breadcrumbPage && "settings-breadcrumb-page",
             hostChromeInset && "pt-[4.25rem] sm:pt-[4.25rem] lg:pt-[4.75rem]",
           )}
         >
@@ -833,6 +855,7 @@ export function SettingsPage({
               {renderSection(isCapabilitySection(activeSection) ? "capabilities" : activeSection)}
             </div>
           ) : null}
+        </div>
         </div>
       </div>
     </div>

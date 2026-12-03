@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import threading
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
@@ -23,6 +24,7 @@ from nanobot.session.manager import (
     SessionPolicy,
     fork_session,
 )
+from nanobot.session.snapshot_capacity import snapshot_capacity
 from nanobot.session.sqlite_store import SessionConflictError, SqliteSessionStore
 from nanobot.session.types import PARENT_SESSION_KEY, SessionTypes
 from nanobot.utils.cancellation import shield_and_drain
@@ -76,7 +78,8 @@ class SessionState:
         )
         self._store = store
         self._on_delete = on_delete
-        self._snapshots: dict[str, Session] = {}
+        self._snapshot_capacity = snapshot_capacity()
+        self._snapshots: OrderedDict[str, Session] = OrderedDict()
         self._transients: dict[str, Session] = {}
         self._policies: dict[str, SessionPolicy] = {}
         # Process-local deletion tombstones reject late key-only mutations. An
@@ -180,10 +183,14 @@ class SessionState:
             )
 
         self._admitted += 1
-        if key is None:
-            predecessors = tuple(self._pending) if barrier else ()
+        if key is None and not barrier:
+            predecessors = ()
         else:
-            ordered = [self._key_tails[item] for item in keys if item in self._key_tails]
+            # Committed-snapshot readers belong to the shutdown drain, not the ordering chain.
+            if key is None:
+                ordered = list(self._key_tails.values())
+            else:
+                ordered = [self._key_tails[item] for item in keys if item in self._key_tails]
             if self._global_tail is not None:
                 ordered.append(self._global_tail)
             predecessors = tuple(dict.fromkeys(ordered))
@@ -299,6 +306,7 @@ class SessionState:
                         session.revision,
                         session.generation,
                     ):
+                        self._snapshots.move_to_end(key)
                         return replace(session, messages=list(cached.messages))
                 return self._store.load(key)
             return session
@@ -346,8 +354,9 @@ class SessionState:
                     return
                 session = replace(session, messages=cached.messages)
             self._snapshots[session.key] = self._working(session)
-            if len(self._snapshots) > 128:
-                self._snapshots.pop(next(iter(self._snapshots)))
+            self._snapshots.move_to_end(session.key)
+            if len(self._snapshots) > self._snapshot_capacity:
+                self._snapshots.popitem(last=False)
 
     @staticmethod
     def _draft(
@@ -365,30 +374,36 @@ class SessionState:
         draft.persisted = present
         return draft
 
+    def _cached_view(self, key: str) -> Session | None:
+        with self._cache_lock:
+            transient = self._transients.get(key)
+            if transient is not None:
+                return transient
+            cached = self._snapshots.get(key)
+            if cached is not None:
+                self._snapshots.move_to_end(key)
+            return cached
+
     def peek(self, key: str) -> Session | None:
         """Return a detached committed view without storage I/O."""
-        with self._cache_lock:
-            session = self._transients.get(key) or self._snapshots.get(key)
+        session = self._cached_view(key)
         # Published records are replaced, never mutated. Copying a stable view
         # outside the lock lets narrow controls read while history is detached.
         return self._draft(session) if session is not None else None
 
     def peek_metadata(self, key: str) -> dict[str, Any] | None:
         """Return detached committed metadata without copying conversation history."""
-        with self._cache_lock:
-            session = self._transients.get(key) or self._snapshots.get(key)
+        session = self._cached_view(key)
         return deepcopy(session.metadata) if session is not None else None
 
     def peek_identity(self, key: str) -> SessionIdentity | None:
         """Read immutable identity and policy without copying history or checkpoints."""
-        with self._cache_lock:
-            session = self._transients.get(key) or self._snapshots.get(key)
-            return SessionIdentity(session.generation, session.policy) if session is not None else None
+        session = self._cached_view(key)
+        return SessionIdentity(session.generation, session.policy) if session is not None else None
 
     def peek_header(self, key: str) -> Session | None:
         """Read cached policy and metadata without detaching message history."""
-        with self._cache_lock:
-            session = self._transients.get(key) or self._snapshots.get(key)
+        session = self._cached_view(key)
         if session is None:
             return None
         header = replace(
@@ -898,6 +913,13 @@ class SessionState:
         return await self._execute(
             None, lambda: self._store.recovery_candidates(key_prefix),
             operation_name="recovery_candidates", write=False,
+        )
+
+    async def list_session_activity(self) -> list[tuple[str, str]]:
+        """Discover idle candidates from committed activity; compaction rechecks the session."""
+        return await self._execute(
+            None, self._store.list_session_activity, operation_name="list_session_activity",
+            write=False, barrier=False,
         )
 
     async def list_sessions(self) -> list[dict[str, Any]]:

@@ -62,10 +62,9 @@ async def test_idle_maintenance_refuses_new_work_and_abort_restores_it(agent):
                 await agent.process_direct("not accepted")
             with pytest.raises(RuntimeMaintenanceError):
                 await agent.discard_session("cli:direct")
-            with pytest.raises(RuntimeMaintenanceError):
-                await agent.submit_cron_turn(message(kind="cron"))
-            with pytest.raises(RuntimeMaintenanceError):
-                await agent.submit_local_trigger_turn(message(kind="trigger"))
+            for kind in ("cron", "trigger"):
+                with pytest.raises(RuntimeMaintenanceError):
+                    await agent.submit_automation_turn(message(kind=kind))
             with pytest.raises(RuntimeMaintenanceError):
                 await agent.subagents.spawn("not accepted")
             with pytest.raises(RuntimeMaintenanceError):
@@ -277,7 +276,7 @@ async def test_queued_event_dispatch_cannot_be_overtaken_by_maintenance(agent):
 
 
 async def test_async_idle_scan_keeps_storage_work_owned(agent, monkeypatch):
-    agent.auto_compact._ttl = 15
+    agent.settings_store.update(session_ttl_minutes=15)
     entered, release = asyncio.Event(), asyncio.Event()
 
     async def scan(*args, **kwargs):
@@ -301,15 +300,15 @@ async def test_async_idle_scan_keeps_storage_work_owned(agent, monkeypatch):
 
 
 async def test_disabled_idle_scan_does_not_block_maintenance_on_storage(agent, monkeypatch):
-    agent.auto_compact._ttl = 0
+    agent.settings_store.update(session_ttl_minutes=0)
     reading, release = asyncio.Event(), asyncio.Event()
 
-    async def list_sessions():
+    async def list_session_activity():
         reading.set()
         await release.wait()
         return []
 
-    monkeypatch.setattr(agent.sessions.state, "list_sessions", list_sessions)
+    monkeypatch.setattr(agent.sessions.state, "list_session_activity", list_session_activity)
     scan = asyncio.create_task(agent._check_expired_sessions_if_due())
     try:
         await asyncio.sleep(0)
@@ -323,7 +322,7 @@ async def test_disabled_idle_scan_does_not_block_maintenance_on_storage(agent, m
 
 @pytest.mark.parametrize("ttl,next_check", [(0, 0), (15, float("inf"))], ids=["disabled", "not-due"])
 async def test_idle_tick_without_due_work_keeps_maintenance_available(agent, monkeypatch, ttl, next_check):
-    agent.auto_compact._ttl = ttl
+    agent.settings_store.update(session_ttl_minutes=ttl)
     agent._next_idle_compact_check_at = next_check
     inspected, input_ready = asyncio.Event(), asyncio.Event()
     outcomes = []
@@ -360,21 +359,21 @@ async def test_idle_tick_without_due_work_keeps_maintenance_available(agent, mon
 
 
 async def test_idle_storage_scan_does_not_delay_stop(agent, monkeypatch):
-    agent.auto_compact._ttl = 15
+    agent.settings_store.update(session_ttl_minutes=15)
     model_started, scan_started, release_scan = (asyncio.Event() for _ in range(3))
-    original_list = agent.sessions.state.list_sessions
+    original_list = agent.sessions.state.list_session_activity
 
     async def chat(**kwargs):
         model_started.set()
         await asyncio.Future()
 
-    async def list_sessions():
+    async def list_session_activity():
         scan_started.set()
         await release_scan.wait()
         return await original_list()
 
     agent.provider.chat_stream_with_retry = chat
-    monkeypatch.setattr(agent.sessions.state, "list_sessions", list_sessions)
+    monkeypatch.setattr(agent.sessions.state, "list_session_activity", list_session_activity)
     consumer = asyncio.create_task(agent.run())
     try:
         await agent.bus.publish_inbound(message())
@@ -399,7 +398,7 @@ async def test_idle_storage_scan_does_not_delay_stop(agent, monkeypatch):
 
 
 async def test_idle_tick_during_maintenance_does_not_start_scan(agent, monkeypatch):
-    agent.auto_compact._ttl = 15
+    agent.settings_store.update(session_ttl_minutes=15)
     async def idle_once():
         agent.stop()
         raise asyncio.TimeoutError
@@ -415,7 +414,7 @@ async def test_idle_tick_during_maintenance_does_not_start_scan(agent, monkeypat
 
 @pytest.mark.parametrize("scan_fails", [False, True])
 async def test_idle_scan_is_single_flight_and_drains_spawned_work(agent, monkeypatch, scan_fails):
-    agent.auto_compact._ttl = 15
+    agent.settings_store.update(session_ttl_minutes=15)
     entered, release, child_started, release_child = (asyncio.Event() for _ in range(4))
 
     async def child():

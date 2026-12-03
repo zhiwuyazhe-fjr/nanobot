@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useClient } from "@/providers/ClientProvider";
 import { normalizeWorkbenchState } from "@/components/workbench/workbench-model";
 import { fetchSidebarState } from "@/lib/api";
+import { normalizeWorkspacePath } from "@/lib/workspace";
 import type { ChatSummary, SidebarStatePayload } from "@/lib/types";
 
 const DEFAULT_SIDEBAR_STATE: SidebarStatePayload = {
@@ -88,7 +89,8 @@ function normalizeSidebarState(raw: unknown): SidebarStatePayload {
     pinned_keys: uniqueStrings(value.pinned_keys),
     session_order: uniqueStrings(value.session_order),
     title_overrides: stringMap(value.title_overrides),
-    project_name_overrides: stringMap(value.project_name_overrides),
+    project_name_overrides: Object.fromEntries(Object.entries(stringMap(value.project_name_overrides))
+      .map(([path, name]) => [normalizeWorkspacePath(path), name])),
     tags_by_key: tagsMap(value.tags_by_key),
     collapsed_groups: boolMap(value.collapsed_groups),
     workbench: normalizeWorkbenchState(value.workbench),
@@ -138,12 +140,9 @@ function withTitleOverride(
   return { ...state, title_overrides: titles };
 }
 
-type PendingRename = {
-  key: string;
-  title: string;
-  resolve: () => void;
-  reject: (error: unknown) => void;
-};
+type SidebarUpdater = (current: SidebarStatePayload) => SidebarStatePayload;
+type Confirmation = { resolve: () => void; reject: (error: unknown) => void };
+type PendingRename = Confirmation & { key: string; title: string };
 
 export function useSidebarState(
   sessions: ChatSummary[],
@@ -155,14 +154,21 @@ export function useSidebarState(
   const loadedRef = useRef(false);
   const connectionOpenRef = useRef(client.status === "open");
   const dirty = useRef(false);
+  const confirmations = useRef(new Set<Confirmation>());
   const renames = useRef<PendingRename[]>([]);
+  const activeRename = useRef<PendingRename | undefined>(undefined);
   const saving = useRef(false);
   const [state, setState] = useState<SidebarStatePayload>(DEFAULT_SIDEBAR_STATE);
   const [loading, setLoading] = useState(true);
   tokenRef.current = token;
   const publish = useCallback((next: SidebarStatePayload) => {
     stateRef.current = next;
-    setState(next);
+    // Overlay unacknowledged intent for display only. Preference writes still
+    // start from the base snapshot and never persist a queued rename early.
+    let visible = next;
+    if (activeRename.current) visible = withTitleOverride(visible, activeRename.current.key, activeRename.current.title);
+    for (const rename of renames.current) visible = withTitleOverride(visible, rename.key, rename.title);
+    setState(visible);
   }, []);
 
   useEffect(() => {
@@ -191,41 +197,54 @@ export function useSidebarState(
     };
   }, [publish]);
 
-  const rejectRenames = useCallback((error: unknown) => {
+  const rejectPending = useCallback((error: unknown) => {
+    for (const confirmation of confirmations.current) confirmation.reject(error);
+    confirmations.current.clear();
+    if (!renames.current.length) return;
     for (const rename of renames.current.splice(0)) rename.reject(error);
-  }, []);
+    publish(stateRef.current);
+  }, [publish]);
 
   const flush = useCallback(async () => {
     if (saving.current) return;
     saving.current = true;
     while (connectionOpenRef.current && (dirty.current || renames.current.length)) {
-      // Flush optimistic preferences first. Only publish a rename after its acknowledgement.
       const rename = dirty.current ? undefined : renames.current.shift();
+      activeRename.current = rename;
+      // Later edits wait for the next snapshot, not the write already in flight.
+      const batch = [...confirmations.current];
       dirty.current = false;
       try {
         const current = stateRef.current;
         const next = rename ? normalizeSidebarState(withTitleOverride(current, rename.key, rename.title)) : current;
         const saved = normalizeSidebarState(await client.setSidebarState(next));
+        activeRename.current = undefined;
         if (!dirty.current) publish(saved);
         else if (rename) publish(withTitleOverride(stateRef.current, rename.key, saved.title_overrides[rename.key]));
+        for (const confirmation of batch) {
+          if (confirmations.current.delete(confirmation)) confirmation.resolve();
+        }
         rename?.resolve();
       } catch (error) {
-        if (rename) rename.reject(error);
-        else {
+        if (rename) {
+          activeRename.current = undefined;
+          publish(stateRef.current);
+          rename.reject(error);
+        } else {
           dirty.current = true;
-          rejectRenames(error);
+          rejectPending(error);
           break; // Retry preferences on reconnect; never silently retry a rename.
         }
       }
     }
     saving.current = false;
-  }, [client, publish, rejectRenames]);
+  }, [client, publish, rejectPending]);
 
   useEffect(() => client.onStatus((status) => {
     connectionOpenRef.current = status === "open";
     if (connectionOpenRef.current) void flush();
-    else rejectRenames(new Error("WebUI connection is not open"));
-  }), [client, flush, rejectRenames]);
+    else rejectPending(new Error("WebUI connection is not open"));
+  }), [client, flush, rejectPending]);
 
   useEffect(() => client.onSidebarStateUpdate((incoming) => {
     if (saving.current || dirty.current) return;
@@ -234,11 +253,24 @@ export function useSidebarState(
     setLoading(false);
   }), [client, publish]);
 
-  const update = useCallback(
-    (updater: (current: SidebarStatePayload) => SidebarStatePayload) => {
-      if (!loadedRef.current) return;
+  const enqueueUpdate = useCallback(
+    (updater: SidebarUpdater, confirmation?: Confirmation) => {
+      if (!loadedRef.current) {
+        confirmation?.reject(new Error("Sidebar state is not loaded"));
+        return;
+      }
       const next = normalizeSidebarState(updater(stateRef.current));
-      if (sameState(next, stateRef.current)) return;
+      if (sameState(next, stateRef.current)) {
+        confirmation?.resolve();
+        return;
+      }
+      if (confirmation) {
+        if (!connectionOpenRef.current) {
+          confirmation.reject(new Error("WebUI connection is not open"));
+          return;
+        }
+        confirmations.current.add(confirmation);
+      }
       dirty.current = true;
       publish(next);
       void flush();
@@ -246,20 +278,26 @@ export function useSidebarState(
     [flush, publish],
   );
 
+  const update = useCallback((updater: SidebarUpdater) => enqueueUpdate(updater), [enqueueUpdate]);
+  const updateConfirmed = useCallback((updater: SidebarUpdater) => new Promise<void>((resolve, reject) => {
+    enqueueUpdate(updater, { resolve, reject });
+  }), [enqueueUpdate]);
+
   const rename = useCallback((key: string, title: string): Promise<void> => {
     if (!loadedRef.current) return Promise.reject(new Error("Sidebar state is not loaded"));
     if (!connectionOpenRef.current) {
       return Promise.reject(new Error("WebUI connection is not open"));
     }
     return new Promise<void>((resolve, reject) => {
-      renames.current.push({ key: key.trim(), title, resolve, reject });
+      renames.current.push({ key: key.trim(), title: title.trim(), resolve, reject });
+      publish(stateRef.current);
       void flush();
     });
-  }, [flush]);
+  }, [flush, publish]);
 
   useEffect(() => {
     if (catalogLoaded && !loading) update(current => pruneMissingSessions(current, sessions));
   }, [loading, sessions, catalogLoaded, state, update]);
 
-  return { state, loading, update, rename };
+  return { state, loading, update, updateConfirmed, rename };
 }

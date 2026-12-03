@@ -35,8 +35,9 @@ export function useSessions(includeArchived = false): {
   forkChat: (sourceChatId: string, beforeUserIndex: number, title?: string) => Promise<string>;
   deleteChat: (
     key: string,
-    options?: { deleteAutomations?: boolean },
+    options?: { confirmedAutomationIds?: string[] },
   ) => Promise<SessionDeleteResult>;
+  forgetOptimisticChats: (keys: string[]) => Set<string>;
   getSessionAutomations: (key: string) => Promise<SessionAutomationJob[]>;
 } {
   const { client, token } = useClient();
@@ -206,7 +207,7 @@ export function useSessions(includeArchived = false): {
   }, [client]);
 
   const deleteChat = useCallback(
-    async (key: string, options?: { deleteAutomations?: boolean }) => {
+    async (key: string, options?: { confirmedAutomationIds?: string[] }) => {
       const optimistic = optimisticKeysRef.current.has(key);
       const result = await apiDeleteSession(client, key, options);
       if (result.blocked_by_automations || (!result.deleted && !optimistic)) return result;
@@ -219,6 +220,12 @@ export function useSessions(includeArchived = false): {
     },
     [client],
   );
+
+  const forgetOptimisticChats = useCallback((keys: string[]) => {
+    const removed = new Set(keys.filter(key => optimisticKeysRef.current.delete(key)));
+    if (removed.size) setSessions(prev => prev.filter(session => !removed.has(session.key)));
+    return removed;
+  }, []);
 
   const getSessionAutomations = useCallback(async (key: string) => {
     const result = await fetchSessionAutomations(tokenRef.current, key);
@@ -236,6 +243,7 @@ export function useSessions(includeArchived = false): {
     createChat,
     forkChat,
     deleteChat,
+    forgetOptimisticChats,
     getSessionAutomations,
   };
 }

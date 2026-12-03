@@ -1,4 +1,6 @@
+import { channelApplyIssue } from "./channelApplyIssue";
 import { channelValidationMessage } from "./validationMessages";
+import { LoadingRing } from "@/components/ui/loading-ring";
 import {
   Suspense,
   useEffect,
@@ -8,10 +10,7 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react";
-import {
-  Loader2,
-  Plus,
-} from "lucide-react";
+import { Plus } from "@/icons";
 import { useTranslation } from "react-i18next";
 
 import { channelUiContribution } from "@/channel-plugins/registry";
@@ -129,7 +128,7 @@ export function ChannelSetupPanel({
           className="h-8 rounded-full px-3 text-[12px] font-semibold"
         >
           {enableBusy ? (
-            <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden />
+            <LoadingRing className="mr-1.5 h-3.5 w-3.5" />
           ) : (
             <Plus className="mr-1.5 h-3.5 w-3.5" aria-hidden />
           )}
@@ -391,7 +390,9 @@ function ChannelSetupSurface({
       if (payload.nanobot_features) {
         onFeaturesUpdate(payload.nanobot_features);
       }
-      setNotice(tx("settings.channels.checkedAndEnabled", "Checked and enabled."));
+      // The catalog reports apply errors separately; never announce a failed enable as a success.
+      if (channelApplyIssue(payload.nanobot_features)) setAutoSaveState("saved");
+      else setNotice(tx("settings.channels.checkedAndEnabled", "Checked and enabled."));
     } catch (err) {
       setNotice((err as Error).message);
     } finally {
@@ -489,7 +490,7 @@ function ChannelPluginLoading({ compact = false }: { compact?: boolean }) {
           : `${CHANNEL_SETUP_PANEL_CLASS_NAME} min-h-48`,
       )}
     >
-      <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden />
+      <LoadingRing className="h-4 w-4" />
       {t("settings.status.loading")}
     </div>
   );

@@ -5,8 +5,8 @@ import {
   PanelsTopLeft,
   Plus,
   Rows2,
-  type LucideIcon,
-} from "lucide-react";
+  type IconComponent,
+} from "@/icons";
 import {
   type CSSProperties,
   type FocusEvent,
@@ -62,6 +62,7 @@ interface PaneWorkbenchProps {
   activePaneKey: string;
   layout: WorkbenchLayout;
   chrome?: boolean;
+  hideHeaderHost?: boolean;
   showLayoutControl: boolean;
   addPaneDisabled?: boolean;
   addPaneDisabledLabel?: string;
@@ -80,7 +81,7 @@ const EMPTY_SPLIT_RATIOS: number[] = [];
 const IGNORE_SPLIT_RATIO_CHANGE = () => {};
 
 const LAYOUT_CONTROLS: Array<{
-  icon: LucideIcon;
+  icon: IconComponent;
   layout: WorkbenchLayout;
   label: string;
 }> = [
@@ -165,7 +166,7 @@ function HeaderIconButton({
 }: {
   disabled?: boolean;
   disabledLabel?: string;
-  icon: LucideIcon;
+  icon: IconComponent;
   label: string;
   onClick: () => void;
 }) {
@@ -193,6 +194,7 @@ export function PaneWorkbench({
   activePaneKey,
   layout,
   chrome = true,
+  hideHeaderHost = false,
   showLayoutControl,
   addPaneDisabled = false,
   addPaneDisabledLabel,
@@ -689,7 +691,7 @@ export function PaneWorkbench({
           && "[--thread-header-position:relative]",
       )}
     >
-        {chrome ? (
+        {chrome && !hideHeaderHost ? (
           <header className="pointer-events-none inset-x-0 top-0 z-30 shrink-0 [position:var(--thread-header-position,absolute)]">
             <div
               ref={setHeaderPortalTarget}
@@ -738,7 +740,7 @@ export function PaneWorkbench({
                   {renderPane(pane, {
                     active,
                     multiplePanes: displayedPanes.length > 1,
-                    headerPortalTarget: chrome && displayedPanes.length > 1 ? headerPortalTarget : undefined,
+                    headerPortalTarget: chrome && !hideHeaderHost && displayedPanes.length > 1 ? headerPortalTarget : undefined,
                     composerPortalTarget: sharedComposer ? composerPortalTarget : undefined,
                     navigationFrame: displayedPanes.length === 1 ? navigationFrame : undefined,
                     headerActions,
@@ -839,7 +841,7 @@ export function PaneWorkbench({
         </div>
 
         {sharedComposer ? (
-          <footer className="workbench-composer-footer shrink-0 px-3 pb-[calc(0.5rem+env(safe-area-inset-bottom))] sm:px-4 sm:pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
+          <footer className="workbench-composer-footer shrink-0 px-3 pb-[calc(0.25rem+env(safe-area-inset-bottom))] sm:px-4 sm:pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
             <div
               ref={setComposerPortalTarget}
               data-testid="workbench-composer-host"

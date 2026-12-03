@@ -194,6 +194,14 @@ function normalizeSessionHandle(value: unknown): SessionHandle | null {
   return { id, name };
 }
 
+export async function fetchWorkbenchKeys(token: string): Promise<string[]> {
+  const { keys } = await request<{ keys: unknown }>("/api/sessions?view=workbench-keys", token, undefined, API_READ_TIMEOUT_MS);
+  if (!Array.isArray(keys) || !keys.every((key): key is string => typeof key === "string")) {
+    throw new Error("Invalid workbench key list");
+  }
+  return keys;
+}
+
 export async function listSessions(
   token: string,
   archived?: boolean,
@@ -202,6 +210,7 @@ export async function listSessions(
     key: string;
     created_at: string | null;
     updated_at: string | null;
+    conversation_activity_ms?: number | null;
     title?: string;
     preview?: string;
     model_preset?: string | null;
@@ -227,6 +236,7 @@ export async function listSessions(
       ...splitKey(s.key),
       createdAt: s.created_at,
       updatedAt: s.updated_at,
+      conversationActivityMs: s.conversation_activity_ms ?? null,
       title: s.title ?? "",
       preview: s.preview ?? "",
       modelPreset: s.model_preset ?? null,
@@ -592,6 +602,22 @@ export async function fetchWebuiThreadTraceDetail(
   return parseWebuiThreadTraceDetailPayload(await res.json());
 }
 
+export interface LinkPreviewData {
+  title: string;
+  description: string;
+  domain: string;
+  image: string | null;
+}
+
+export function fetchLinkPreview(token: string, url: string): Promise<LinkPreviewData | null> {
+  return request("/api/link-preview", token, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url }),
+    cache: "no-store",
+  }, API_READ_TIMEOUT_MS);
+}
+
 export async function fetchFilePreview(
   token: string,
   key: string,
@@ -665,12 +691,27 @@ export async function fetchAutomations(
   );
 }
 
+export async function fetchSessionAutomationCounts(token: string, signal: AbortSignal): Promise<ReadonlyMap<string, number>> {
+  const { counts } = await request<{ counts: Record<string, number> }>(
+    "/api/webui/automations/counts", token, { signal, cache: "no-store" }, API_READ_TIMEOUT_MS,
+  );
+  return new Map(Object.entries(counts));
+}
+
+export const AUTOMATION_BINDINGS_CHANGED = "nanobot:automation-bindings-changed";
+
+function notifyAutomationBindingsChanged() {
+  window.dispatchEvent(new Event(AUTOMATION_BINDINGS_CHANGED));
+}
+
 export async function fetchAutomationChats(token: string, id: string, signal?: AbortSignal): Promise<AutomationChatsPayload> {
   return request(`/api/webui/automations/chats?id=${encodeURIComponent(id)}`, token, { signal }, API_READ_TIMEOUT_MS);
 }
 
 export async function changeAutomationChat(transport: WebUIMutationTransport, id: string, values: AutomationChatUpdate): Promise<AutomationsPayload> {
-  return mutation(transport, "automation.change_chat", { id, values });
+  const result = await mutation<AutomationsPayload>(transport, "automation.change_chat", { id, values });
+  notifyAutomationBindingsChanged();
+  return result;
 }
 
 export async function fetchAutomationRunResult(
@@ -691,7 +732,9 @@ export async function runAutomationAction(
   action: "enable" | "disable" | "delete" | "run",
   id: string,
 ): Promise<AutomationsPayload> {
-  return mutation<AutomationsPayload>(transport, `automation.${action}`, { id });
+  const result = await mutation<AutomationsPayload>(transport, `automation.${action}`, { id });
+  if (action === "delete") notifyAutomationBindingsChanged();
+  return result;
 }
 
 export async function updateAutomation(
@@ -873,17 +916,19 @@ export async function installMarketplaceSkill(
 export async function deleteSession(
   transport: WebUIMutationTransport,
   key: string,
-  optionsOrBase?: { deleteAutomations?: boolean } | string,
+  optionsOrBase?: { confirmedAutomationIds?: string[] } | string,
 ): Promise<SessionDeleteResult> {
   const options = typeof optionsOrBase === "string" ? undefined : optionsOrBase;
-  return mutation<SessionDeleteResult>(
+  const result = await mutation<SessionDeleteResult>(
     transport,
     "session.delete",
     {
       key,
-      ...(options?.deleteAutomations ? { delete_automations: true } : {}),
+      ...(options?.confirmedAutomationIds?.length ? { confirmed_automation_ids: options.confirmedAutomationIds } : {}),
     },
   );
+  if (options?.confirmedAutomationIds?.length && result.deleted) notifyAutomationBindingsChanged();
+  return result;
 }
 
 const settingsReads = new WeakMap<WebUIMutationTransport, Map<string, Promise<SettingsPayload>>>();
@@ -960,26 +1005,28 @@ export function changeUpdateChannel(transport: WebUIMutationTransport, channel: 
 
 export async function fetchWorkspaces(
   token: string,
-  base: string = "",
+  { base = "", locations = false }: { base?: string; locations?: boolean } = {},
 ): Promise<WorkspacesPayload> {
   return request<WorkspacesPayload>(
-    `${base}/api/workspaces`,
+    `${base}/api/workspaces${locations ? "?locations=1" : ""}`,
     token,
     undefined,
     API_READ_TIMEOUT_MS,
   );
 }
 
-export type UpdateMethod = "managed" | "uv" | "pipx" | "pip" | "source" | "container" | "system";
+export const UPDATE_METHODS = ["managed", "uv", "pipx", "pip", "source", "container", "system", "application"] as const;
+export type UpdateMethod = (typeof UPDATE_METHODS)[number];
+/** Only methods that either self-update or provide a runnable upgrade command warrant a modal. */
+export function hasInteractiveUpdateDialog(method?: UpdateMethod | null): boolean {
+  return method == null || method === "managed" || method === "uv" || method === "pipx" || method === "pip";
+}
 export interface UpdateGuide {
   method: UpdateMethod;
   host: string;
   environment: string;
-  shell: "sh" | "powershell";
-  inspect_command: string | null;
   update_command: string | null;
-  verify_command: string | null;
-  reason: "registry" | "preview" | "policy" | "extras" | "manager" | "source" | "container" | "system" | "review" | "restart";
+  reason: "registry" | "preview" | "policy" | "extras" | "manager" | "source" | "container" | "system" | "application" | "review" | "restart";
 }
 export interface UpdateReview {
   id: string;

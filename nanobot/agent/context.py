@@ -10,6 +10,7 @@ from nanobot.agent.memory import MemoryStore
 from nanobot.agent.skills import SkillsLoader
 from nanobot.agent.tools import mcp as mcp_tools
 from nanobot.agent.tools import sessions as session_tools
+from nanobot.agent.tools.mcp_metadata import MCPServerInfo
 from nanobot.apps.cli import utils as cli_app_utils
 from nanobot.context_sources import record_source, system_source_scope
 from nanobot.runtime_context import (
@@ -92,6 +93,7 @@ class ContextBuilder:
         workspace: Path | None = None,
         include_memory: bool = True,
         has_cron: bool = True,
+        mcp_servers: tuple[MCPServerInfo, ...] = (),
     ) -> str:
         """Build the system prompt from identity, bootstrap files, memory, and skills."""
         root = workspace or self.workspace
@@ -135,6 +137,9 @@ class ContextBuilder:
             )
         if skills_summary:
             parts.append(render_template("agent/skills_section.md", skills_summary=skills_summary, track_source=True))
+
+        if mcp_servers:
+            parts.append(render_template("agent/mcp_servers.md", servers=mcp_servers, track_source=True))
 
         if session_summary and not is_empty_summary(session_summary["text"]):
             parts.append(f"[Archived Context Summary]\n\n{session_summary['text']}")
@@ -275,6 +280,7 @@ class ContextBuilder:
         workspace: Path | None = None,
         include_memory: bool = True,
         has_cron: bool = True,
+        mcp_servers: tuple[MCPServerInfo, ...] = (),
     ) -> list[dict[str, Any]]:
         """Build a model transcript while preserving the fresh-turn boundary."""
         root = workspace or self.workspace
@@ -286,6 +292,7 @@ class ContextBuilder:
                     workspace=root,
                     include_memory=include_memory,
                     has_cron=has_cron,
+                    mcp_servers=mcp_servers,
                 )
             messages: list[dict[str, Any]] = [
                 {"role": "system", "content": system_prompt},
@@ -356,16 +363,22 @@ class ContextBuilder:
     ) -> str | list[dict[str, Any]]:
         """Build user message content from prefiltered image paths."""
         media_blocks: list[dict[str, Any]] = []
+        slots: list[tuple[str, bool]] = []
+        has_references = "[Image #" in text
         for path in image_paths or ():
             p = Path(path)
             try:
-                if not p.is_file():
-                    continue
-                raw = p.read_bytes()
+                raw = p.read_bytes() if p.is_file() else b""
             except OSError:
+                raw = b""
+            if not raw and not has_references:
                 continue
             mime = detect_image_mime(raw) or mimetypes.guess_type(path)[0]
             if not mime or not mime.startswith("image/"):
+                continue
+            if has_references:
+                slots.append((f"[Image #{len(slots) + 1}: {p.name}]", bool(raw)))
+            if not raw:
                 continue
             b64 = base64.b64encode(raw).decode()
             media_blocks.append({
@@ -373,6 +386,13 @@ class ContextBuilder:
                 "image_url": {"url": f"data:{mime};base64,{b64}"},
             })
 
+        # A borrowed file can disappear after inspection. Never let a later image silently take its number.
+        if any(not present for _, present in slots) and any(label in text for label, _ in slots):
+            missing = ", ".join(label for label, present in slots if not present)
+            remaining = ", ".join(label for label, present in slots if present)
+            text += f"\n\nUnavailable: {missing}."
+            if remaining:
+                text += f" Supplied images, in order: {remaining}."
         if not media_blocks:
             return text
         if text:

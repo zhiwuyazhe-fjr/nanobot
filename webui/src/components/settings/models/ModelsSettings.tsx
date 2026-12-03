@@ -1,21 +1,18 @@
 import "./preset-name.css";
+import { LoadingRing } from "@/components/ui/loading-ring";
 
 import { ProviderIcon } from "@/components/settings/shared/ProviderIcon";
 import { ModelAPIControl } from "@/components/settings/models/ModelAPIControl";
 import { useAutomaticModelAPI } from "@/components/settings/models/useAutomaticModelAPI";
 import { useModelPresetDrag } from "@/components/settings/models/useModelPresetDrag";
+import type { PresetListPreview } from "@/components/settings/models/useModelSettingsState";
 import { ReasoningEffortPicker } from "@/components/settings/models/ReasoningEffortPicker";
 import { RemoveActionButton } from "@/components/settings/shared/RemoveActionButton";
 import { CodexSpeedControl } from "@/components/ui/codex-speed-control";
 import { ToggleButton } from "@/components/ui/toggle-button";
 import type { EditCompletion } from "@/components/settings/shared/useEditCompletion";
 import { useEffect, useId, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import {
-  GripVertical,
-  ListOrdered,
-  Loader2,
-  Pencil,
-} from "lucide-react";
+import { GripVertical, ListOrdered, Pencil } from "@/icons";
 import { useTranslation } from "react-i18next";
 
 import {
@@ -196,7 +193,7 @@ export function ModelPresetDeleteDialog({
             onClick={onConfirm}
           >
             {deleting ? (
-              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden />
+              <LoadingRing className="mr-1.5 h-3.5 w-3.5" />
             ) : null}
             {deleting
               ? tx("settings.actions.deleting", "Deleting...")
@@ -214,6 +211,7 @@ export function ModelsSettings({
   form,
   setForm,
   editingPresetName,
+  presetPreview,
   imageInputPreset,
   presetNameError,
   error,
@@ -246,6 +244,7 @@ export function ModelsSettings({
   form: AgentSettingsDraft;
   setForm: Dispatch<SetStateAction<AgentSettingsDraft>>;
   editingPresetName: string;
+  presetPreview?: PresetListPreview | null;
   imageInputPreset?: string;
   presetNameError: string | null;
   error?: string | null;
@@ -294,6 +293,7 @@ export function ModelsSettings({
   const focusImageInput = useRef(false);
   const suggestedPresetNameRef = useRef<string | null>(null);
   const presetContextInitializedRef = useRef(false);
+  const presetMaxTokensEditedRef = useRef(false);
   const [editorRowKey, setEditorRowKey] = useState<string | null>(null);
 
   useEffect(() => {
@@ -303,14 +303,25 @@ export function ModelsSettings({
     if (!creating) {
       suggestedPresetNameRef.current = null;
       presetContextInitializedRef.current = false;
+      presetMaxTokensEditedRef.current = false;
     }
   }, [creating]);
   const namedPresets = settings.model_presets.filter((preset) => !preset.is_default);
   const namedPresetsByName = new Map(namedPresets.map((preset) => [preset.name, preset]));
-  const unorderedPresets = namedPresets.filter((preset) => !callOrder.includes(preset.name));
+  const selectedPreset = namedPresetsByName.get(editingPresetName) ?? null;
+  let visibleOrder = callOrder;
+  if (presetPreview) {
+    const { previousName, preset } = presetPreview;
+    if (previousName) namedPresetsByName.delete(previousName);
+    if (preset) namedPresetsByName.set(preset.name, preset);
+    visibleOrder = previousName === null && preset && !callOrder.includes(preset.name)
+      ? [...callOrder, preset.name]
+      : callOrder.flatMap(name => name !== previousName ? [name] : preset ? [preset.name] : []);
+  }
+  const unorderedPresets = [...namedPresetsByName.values()].filter((preset) => !visibleOrder.includes(preset.name));
   const callOrderOccurrences = new Map<string, number>();
   const presetRows = [
-    ...callOrder.map((name, orderIndex) => {
+    ...visibleOrder.map((name, orderIndex) => {
       const occurrence = callOrderOccurrences.get(name) ?? 0;
       callOrderOccurrences.set(name, occurrence + 1);
       return {
@@ -327,7 +338,6 @@ export function ModelsSettings({
       preset,
     })),
   ];
-  const selectedPreset = namedPresetsByName.get(editingPresetName) ?? null;
   const activeEditorRowKey =
     editorRowKey ??
     presetRows.find((row) => row.name === selectedPreset?.name)?.key ??
@@ -414,6 +424,7 @@ export function ModelsSettings({
     preset: SettingsPayload["model_presets"][number],
     rowKey: string,
   ) => {
+    if (preset === presetPreview?.preset) return;
     onSelectConfiguration(preset.name);
     setForm((prev) => ({
       ...prev,
@@ -546,7 +557,7 @@ export function ModelsSettings({
             className="rounded-full"
           >
             {selectedProviderSigningIn ? (
-              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden />
+              <LoadingRing className="mr-1.5 h-3.5 w-3.5" />
             ) : null}
             {selectedProviderSigningIn
               ? tx("settings.oauth.signingIn", "Signing in...")
@@ -566,6 +577,7 @@ export function ModelsSettings({
           onChange={(model, info) => {
             edits.complete();
             const contextWindow = info?.context_window;
+            const maxOutputTokens = info?.max_output_tokens;
             const initializeContext = creating && !presetContextInitializedRef.current
               && typeof contextWindow === "number" && Number.isSafeInteger(contextWindow) && contextWindow > 0;
             if (creating) presetContextInitializedRef.current = true;
@@ -580,6 +592,9 @@ export function ModelsSettings({
               ...prev,
               model,
               contextWindowTokens: initializeContext ? contextWindow : prev.contextWindowTokens,
+              maxTokens: creating && !presetMaxTokensEditedRef.current
+                && typeof maxOutputTokens === "number" && Number.isSafeInteger(maxOutputTokens) && maxOutputTokens > 0
+                ? Math.min(prev.maxTokens, maxOutputTokens) : prev.maxTokens,
               api: model === prev.model ? prev.api : null,
               codexFastMode: prev.codexFastMode === "ultrafast" && model !== prev.model && !supportsUltrafast(model)
                 ? null : prev.codexFastMode,
@@ -680,6 +695,7 @@ export function ModelsSettings({
               temperature={form.temperature}
               onChange={(value) => {
                 if (creating && value.contextWindowTokens !== undefined) presetContextInitializedRef.current = true;
+                if (creating && value.maxTokens !== undefined) presetMaxTokensEditedRef.current = true;
                 setForm((prev) => ({ ...prev, ...value }));
               }}
             />
@@ -808,7 +824,7 @@ export function ModelsSettings({
                 onClick={onMigrate}
               >
                 {migrationSaving ? (
-                  <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden />
+                  <LoadingRing className="mr-1.5 h-3.5 w-3.5" />
                 ) : null}
                 {migrationSaving
                   ? tx("settings.models.converting", "Converting...")
@@ -964,7 +980,7 @@ export function ModelsSettings({
             <span role="status" className="order-last w-full text-[12px] text-muted-foreground">
               <SettingsStatusMessage>
                 <span className="inline-flex items-center gap-1.5">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+                  <LoadingRing className="h-3.5 w-3.5" />
                   {t("settings.actions.saving")}
                 </span>
               </SettingsStatusMessage>

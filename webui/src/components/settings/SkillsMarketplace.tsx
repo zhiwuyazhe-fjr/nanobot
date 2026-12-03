@@ -1,12 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  Check,
-  Info,
-  ExternalLink,
-  Loader2,
-  PackagePlus,
-  ShieldAlert,
-} from "lucide-react";
+import { LoadingRing } from "@/components/ui/loading-ring";
+import { Check, ExternalLink, Info, PackagePlus, ShieldAlert } from "@/icons";
 import { useTranslation } from "react-i18next";
 
 import { SkeletonStatus } from "@/components/settings/shared/SkeletonStatus";
@@ -547,7 +541,7 @@ function MarketplaceSkillRow({
         }
       >
         {isInstalling ? (
-          <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden />
+          <LoadingRing className="h-4 w-4" />
         ) : installed ? (
           <Check className="h-4 w-4" aria-hidden />
         ) : conflict ? (

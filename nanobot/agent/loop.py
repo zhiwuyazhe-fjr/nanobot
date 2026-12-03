@@ -20,9 +20,8 @@ from loguru import logger
 from nanobot.agent import context as agent_context
 from nanobot.agent import model_presets as preset_helpers
 from nanobot.agent.autocompact import AutoCompact
-from nanobot.agent.automation_turns import AutomationTurnError
+from nanobot.agent.automation_turns import AutomationTurnCoordinator, AutomationTurnError
 from nanobot.agent.context import ContextBuilder, PersistedPromptContextResolver, TranscriptInput
-from nanobot.agent.cron_turns import CronTurnCoordinator
 from nanobot.agent.execution_policy import ExecutionControlError, ExecutionPolicy, ExecutionScope
 from nanobot.agent.hook import AgentHook, AgentTurnHookFactory
 from nanobot.agent.memory import Consolidator
@@ -36,6 +35,7 @@ from nanobot.agent.tools.exec_session import ExecSessionManager
 from nanobot.agent.tools.file_state import FileStateStore, bind_file_states, reset_file_states
 from nanobot.agent.tools.registry import ToolRegistry
 from nanobot.agent.tools.runtime_control import AgentRuntimeControl
+from nanobot.agent.tools.tool_search import mcp_server_directory, tool_view
 from nanobot.agent.turn_delivery import (
     TurnDelivery,
     TurnDeliveryFactory,
@@ -60,6 +60,7 @@ from nanobot.command import CommandContext, CommandRouter
 from nanobot.command.builtin import register_core_commands
 from nanobot.command.results import as_text_message, message_text
 from nanobot.command.router import CommandExpansion, command_text
+from nanobot.config.live_settings import SettingsStore
 from nanobot.config.network import NetworkConfig
 from nanobot.config.schema import AgentDefaults, ModelPresetConfig
 from nanobot.events import NO_EVENTS, AgentEvent, EventSink
@@ -111,7 +112,6 @@ from nanobot.session.summary import (
     SessionSummary,
     SessionSummaryCheckpoint,
 )
-from nanobot.triggers.local_turns import LocalTriggerTurnCoordinator
 from nanobot.utils.cancellation import shield_and_drain, task_is_cancelling
 from nanobot.utils.document import reference_non_image_attachments
 from nanobot.utils.helpers import image_placeholder_text
@@ -119,6 +119,7 @@ from nanobot.utils.llm_runtime import LLMRuntime
 from nanobot.utils.progress_events import output_events
 
 if TYPE_CHECKING:
+    from nanobot.agent.tools.web_config import WebToolsConfig
     from nanobot.config.schema import (
         Config,
         ToolsConfig,
@@ -264,9 +265,10 @@ class AgentLoop:
 
     def dream_runtime(self) -> LLMRuntime | None:
         """Resolve the optional preset used for Dream without changing defaults."""
-        if not self.dream_model_preset:
+        preset = self.settings_store.current.dream_model_preset
+        if not preset:
             return None
-        return self.runtime_resolver.resolve_preset(self.dream_model_preset)
+        return self.runtime_resolver.resolve_preset(preset)
 
     _RUNTIME_CHECKPOINT_KEY = "runtime_checkpoint"
     _PENDING_USER_TURN_KEY = "pending_user_turn"
@@ -298,18 +300,13 @@ class AgentLoop:
         else:
             self.turn_delivery_factory = TurnDeliveryFactory(bus)
         self.runtime_event_publisher = self.turn_delivery_factory.runtime_event_publisher
-        self.restart_mode = restart_mode
+        self.settings_store = SettingsStore.from_defaults(settings, restart_mode=restart_mode)
         self._runtime_model_publisher = runtime_model_publisher
         self.context = context_builder
         self.workspace = context_builder.workspace
         self.runtime_resolver = runtime_resolver
-        self.max_iterations = settings.max_tool_iterations
-        self.dream_model_preset = settings.dream.model_override
-        self.max_tool_result_chars = settings.max_tool_result_chars
-        self.provider_retry_mode = settings.provider_retry_mode
         self.tools_config = tools_config
         self.network_config = network_config
-        self.web_config = tools_config.web
         self.exec_config = tools_config.exec
         self.cron_service = cron_service
         self.local_trigger_store = local_trigger_store
@@ -336,7 +333,7 @@ class AgentLoop:
             store=self.context.memory,
             sessions=self.sessions,
             build_messages=self._build_compaction_messages,
-            get_tool_definitions=self.tools.get_definitions,
+            get_tool_definitions=lambda: tool_view(self.tools).get_definitions(),
             resolve_prompt_context=PersistedPromptContextResolver(
                 workspace_scopes=self.workspace_scopes,
             ),
@@ -346,10 +343,9 @@ class AgentLoop:
             bus=bus,
             tools_config=tools_config,
             network_config=self.network_config,
-            max_tool_result_chars=self.max_tool_result_chars,
+            settings_store=self.settings_store,
             restrict_to_workspace=self.restrict_to_workspace,
             disabled_skills=settings.disabled_skills,
-            max_iterations=self.max_iterations,
             max_concurrent_subagents=settings.max_concurrent_subagents,
             consolidator=self.consolidator,
             session_manager=self.sessions,
@@ -370,12 +366,7 @@ class AgentLoop:
             bus.admission, self._get_session_lock, self._start_session_worker, self._prepare_followup,
         )
         self._preserve_inflight_turns_on_shutdown = False
-        self._cron_turns = CronTurnCoordinator(enqueue=self._enqueue_session_message)
-        self._local_trigger_turns = LocalTriggerTurnCoordinator(enqueue=self._enqueue_session_message)
-        self._automation_turn_coordinators = (
-            self._cron_turns,
-            self._local_trigger_turns,
-        )
+        self._automation_turns = AutomationTurnCoordinator(enqueue=self._enqueue_session_message)
         # NANOBOT_MAX_CONCURRENT_REQUESTS: unset or <=0 means unlimited.
         _max = int(os.environ.get("NANOBOT_MAX_CONCURRENT_REQUESTS", "0"))
         self._concurrency_gate: asyncio.Semaphore | None = (
@@ -384,7 +375,7 @@ class AgentLoop:
         self.auto_compact = AutoCompact(
             sessions=self.sessions,
             consolidator=self.consolidator,
-            session_ttl_minutes=settings.session_ttl_minutes,
+            settings_store=self.settings_store,
             bind_events=self._idle_events,
             session_lock=self._get_session_lock,
         )
@@ -436,12 +427,9 @@ class AgentLoop:
             provider_snapshot_loader=provider_snapshot_loader,
         )
 
-    def _sync_subagent_runtime_limits(self) -> None:
-        self.subagents.max_iterations = self.max_iterations
-
-    def set_runtime_max_iterations(self, value: int) -> None:
-        self.max_iterations = value
-        self._sync_subagent_runtime_limits()
+    @property
+    def web_config(self) -> WebToolsConfig:
+        return self.tools_config.web
 
     def invalidate_runtime_config(self) -> None:
         """Invalidate runtime config for lazy refresh at the next admission."""
@@ -600,13 +588,12 @@ class AgentLoop:
         session_summary: SessionSummary | None = None,
         workspace: Path | None = None,
     ) -> list[dict[str, Any]]:
-        return self.context.build_messages(
-            history=history,
-            current_message=current_message,
+        return self.context.build_transcript(
+            TranscriptInput(history=history, current_message=current_message, session_summary=session_summary),
             channel=channel,
-            session_summary=session_summary,
             workspace=workspace,
             has_cron=self.tools.has("cron"),
+            mcp_servers=mcp_server_directory(tool_view(self.tools)),
         )
 
     def register_runtime_context_provider(
@@ -624,20 +611,19 @@ class AgentLoop:
 
         return _unsubscribe
 
-    async def submit_cron_turn(self, msg: InboundMessage) -> OutboundMessage | None:
-        return await self._cron_turns.submit(msg)
-
-    async def submit_local_trigger_turn(self, msg: InboundMessage) -> OutboundMessage | None:
-        return await self._local_trigger_turns.submit(msg)
+    async def submit_automation_turn(self, msg: InboundMessage) -> OutboundMessage | None:
+        return await self._automation_turns.submit(msg)
 
     def pending_cron_job_ids_for_session(self, session_key: str) -> set[str]:
         inbox = self._pending_queues.get(session_key)
-        return self._cron_turns.pending_job_ids_for_session(session_key, inbox.deferred if inbox else ())
+        return self._automation_turns.pending_ids_for_session(
+            "cron", session_key, inbox.deferred if inbox else (),
+        )
 
     def pending_local_trigger_ids_for_session(self, session_key: str) -> set[str]:
         inbox = self._pending_queues.get(session_key)
-        return self._local_trigger_turns.pending_trigger_ids_for_session(
-            session_key, inbox.deferred if inbox else (),
+        return self._automation_turns.pending_ids_for_session(
+            "local_trigger", session_key, inbox.deferred if inbox else (),
         )
 
     async def _persist_user_message_early(
@@ -921,8 +907,9 @@ class AgentLoop:
         self._file_state_store.discard(key)
 
     def _can_inject_message(self, msg: InboundMessage) -> bool:
-        if turn_continuation.internal_continuation_inbound(msg.metadata) or any(
-            coordinator.owns_turn(msg) for coordinator in self._automation_turn_coordinators
+        if (
+            turn_continuation.internal_continuation_inbound(msg.metadata)
+            or self._automation_turns.owns_turn(msg)
         ):
             return False
         return msg.channel == "system" or not self.commands.is_dispatchable_command(
@@ -1079,7 +1066,7 @@ class AgentLoop:
         initial_message: InboundMessage | None = None,
         commit_session: bool = True,
     ) -> AgentRunResult:
-        self._sync_subagent_runtime_limits()
+        settings = self.settings_store.current
 
         ephemeral = ephemeral or (session is not None and not session.policy.persist)
         # Detached SDK turns can share a durable key without owning that session.
@@ -1104,14 +1091,19 @@ class AgentLoop:
             session_metadata=_prompt_scope_metadata(session.metadata) if session is not None else None,
         )
         include_memory = session is None or session.policy.persist
-        effective_tools = tools if tools is not None else self.tools
-        has_cron = effective_tools.has("cron")
+        allowed_tools = tools if tools is not None else self.tools
+        has_cron = allowed_tools.has("cron")
+        effective_tools = tool_view(
+            allowed_tools,
+            disabled=session.policy.disabled_tools if session is not None else frozenset(),
+        )
         transcript_builder = partial(
             self.context.build_transcript,
             channel=request_ctx.channel,
             workspace=effective_scope.project_path,
             include_memory=include_memory,
             has_cron=has_cron,
+            mcp_servers=mcp_server_directory(effective_tools),
         )
         if initial_message is not None and turn_continuation.internal_continuation_inbound(initial_message.metadata):
             build_transcript = transcript_builder
@@ -1173,7 +1165,7 @@ class AgentLoop:
                 queue=pending_queue,
                 prepare=partial(
                     self._prepare_injected_input,
-                    request=request_ctx, runtime=runtime, session=session, tools=effective_tools,
+                    request=request_ctx, runtime=runtime, session=session, tools=allowed_tools,
                 ),
                 consume=execution_scope.consume_inputs if execution_scope is not None else None,
                 session_key=session.key if session is not None else None,
@@ -1209,8 +1201,8 @@ class AgentLoop:
                 ),
                 tools=effective_tools,
                 runtime=runtime,
-                max_iterations=self.max_iterations,
-                max_tool_result_chars=self.max_tool_result_chars,
+                max_iterations=settings.max_tool_iterations,
+                max_tool_result_chars=settings.max_tool_result_chars,
                 transcript_input=transcript_input,
                 transcript_builder=transcript_builder,
                 hook=hook,
@@ -1219,7 +1211,7 @@ class AgentLoop:
                 # never create durable spill files, even before discard/cancellation.
                 workspace=None if ephemeral else effective_scope.project_path,
                 session_key=session.key if session else None,
-                provider_retry_mode=self.provider_retry_mode,
+                provider_retry_mode=settings.provider_retry_mode,
                 checkpoint_callback=(
                     partial(self._checkpoint_turn, session)
                     if session is not None and retain_session_state else None
@@ -1256,7 +1248,7 @@ class AgentLoop:
         if session is not None and retain_session_state:
             session.provider_state = result.provider_state
         if result.stop_reason == "max_iterations":
-            logger.warning("Max iterations ({}) reached", self.max_iterations)
+            logger.warning("Max iterations ({}) reached", settings.max_tool_iterations)
         if result.stop_reason == "max_iterations" or result.pending_stream_content is not None:
             # Push final content through stream so streaming channels (e.g. Feishu)
             # update the card instead of leaving it empty.
@@ -1406,7 +1398,7 @@ class AgentLoop:
         self._preserve_inflight_turns_on_shutdown = True
 
     async def _prepare_followup(self, inbox: SessionInbox, msg: InboundMessage) -> InboundMessage | None:
-        if any(coordinator.should_defer(msg) for coordinator in self._automation_turn_coordinators):
+        if self._automation_turns.should_defer(msg):
             inbox.defer(msg)
             return None
         if not self._can_inject_message(msg):
@@ -1466,8 +1458,7 @@ class AgentLoop:
                 try:
                     await self._dispatch_one(item, pending)
                 except asyncio.CancelledError as exc:
-                    for coordinator in self._automation_turn_coordinators:
-                        coordinator.complete(item, error=exc)
+                    self._automation_turns.complete(item, error=exc)
                     raise
                 except Exception:
                     logger.opt(exception=log_content).error(
@@ -1490,8 +1481,7 @@ class AgentLoop:
         # callbacks can yield to another submitter for the same session key.
         self._pending_queues.detach(session_key, pending)
         for item in pending.drain():
-            for coordinator in self._automation_turn_coordinators:
-                coordinator.complete(item, error=error)
+            self._automation_turns.complete(item, error=error)
             if item.channel != "system" and self.commands.requires_session_queue(command_text(item)):
                 delivery = self.turn_delivery_factory.unrouted(item, session_key)
                 await delivery.complete(None, publish_completion=True)
@@ -1552,8 +1542,9 @@ class AgentLoop:
                     failure = await delivery.complete(response, publish_completion=True)
                     if response is not None and delivery.after_command_reply:
                         delivery.after_command_reply()
-                    for coordinator in self._automation_turn_coordinators:
-                        coordinator.complete(msg, response=response, error=AutomationTurnError(failure) if failure else None)
+                    self._automation_turns.complete(
+                        msg, response=response, error=AutomationTurnError(failure) if failure else None,
+                    )
                 except asyncio.CancelledError as exc:
                     logger.info("Task cancelled for session {}", session_key)
                     if not processing:
@@ -1619,8 +1610,7 @@ class AgentLoop:
                         await delivery.fail(publish_completion=True)
                     finally:
                         # A failed notice delivery must not strand the automation caller.
-                        for coordinator in self._automation_turn_coordinators:
-                            coordinator.complete(msg, error=exc)
+                        self._automation_turns.complete(msg, error=exc)
                 finally:
                     if (processing or delivery.completed) and not skip_idle:
                         await delivery.idle()
@@ -1969,12 +1959,7 @@ class AgentLoop:
         ctx.ephemeral = ctx.ephemeral or not session.policy.persist
         tools = ctx.tools if ctx.tools is not None else self.tools
         if session.policy.disabled_tools:
-            restricted = ToolRegistry()
-            for name in tools.tool_names:
-                tool = tools.get(name)
-                if name not in session.policy.disabled_tools and tool:
-                    restricted.register(tool)
-            tools = restricted
+            tools = tools.excluding(session.policy.disabled_tools)
         ctx.tools = tools
 
         if ctx.kind is TurnKind.SYSTEM:

@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, type RefObject } from "react";
 
 import type { SettingsSectionKey } from "@/components/settings/contracts";
 import {
@@ -10,8 +10,11 @@ import {
   fetchAutomations,
   fetchNanobotFeatures,
 } from "@/lib/api";
+import type { RestartState, SettingsPayload } from "@/lib/types";
 
 interface SystemSettingsEffectsOptions {
+  latestSettings: RefObject<SettingsPayload>;
+  applyRestartState: (payload: Partial<RestartState>) => void;
   state: SystemSettingsState;
   activeSection: SettingsSectionKey;
   getToken: () => string;
@@ -25,8 +28,11 @@ export function useSystemSettingsEffects({
   activeSection,
   getToken,
   pageVisible,
+  latestSettings,
+  applyRestartState,
 }: SystemSettingsEffectsOptions) {
   const {
+    automationRevision,
     setAutomations,
     setAutomationsError,
     setAutomationsLoading,
@@ -95,19 +101,29 @@ export function useSystemSettingsEffects({
     }
     let cancelled = false;
     let refreshing = false;
+    let readError: string | null = null;
     const refresh = async (showLoading = false): Promise<void> => {
       if (refreshing) return;
       refreshing = true;
+      const previous = latestSettings.current;
       if (showLoading) setNanobotFeaturesLoading(true);
       try {
         const payload = await fetchNanobotFeatures(getToken());
         if (!cancelled) {
           setNanobotFeatures(payload);
-          setNanobotFeaturesError(null);
+          if (latestSettings.current === previous) applyRestartState(payload);
+          if (readError) {
+            const recovered = readError;
+            setNanobotFeaturesError((error) => error === recovered ? null : error);
+            readError = null;
+          }
         }
       } catch (err) {
         const message = (err as Error).message;
-        if (!cancelled && message !== "HTTP 404") setNanobotFeaturesError(message);
+        if (!cancelled && message !== "HTTP 404") {
+          readError = message;
+          setNanobotFeaturesError(message);
+        }
       } finally {
         refreshing = false;
         if (!cancelled && showLoading) setNanobotFeaturesLoading(false);
@@ -130,7 +146,7 @@ export function useSystemSettingsEffects({
       window.removeEventListener("focus", refreshOnFocus);
       document.removeEventListener("visibilitychange", refreshOnFocus);
     };
-  }, [activeSection, getToken, pageVisible]);
+  }, [activeSection, getToken, pageVisible, latestSettings, applyRestartState]);
 
   useEffect(() => {
     if (activeSection !== "apps" || !pageVisible) return;
@@ -170,7 +186,9 @@ export function useSystemSettingsEffects({
     async (showLoading = false) => {
       if (showLoading) setAutomationsLoading(true);
       try {
+        const revision = automationRevision.current;
         const payload = await fetchAutomations(getToken());
+        if (automationRevision.current !== revision) return;
         setAutomations(payload);
         setAutomationsError(null);
       } catch (err) {
@@ -179,7 +197,7 @@ export function useSystemSettingsEffects({
         if (showLoading) setAutomationsLoading(false);
       }
     },
-    [getToken],
+    [automationRevision, getToken],
   );
 
   useEffect(() => {
@@ -191,8 +209,9 @@ export function useSystemSettingsEffects({
       refreshing = true;
       if (showLoading) setAutomationsLoading(true);
       try {
+        const revision = automationRevision.current;
         const payload = await fetchAutomations(getToken());
-        if (cancelled) return;
+        if (cancelled || automationRevision.current !== revision) return;
         setAutomations(payload);
         setAutomationsError(null);
       } catch (err) {
@@ -211,7 +230,7 @@ export function useSystemSettingsEffects({
       window.clearInterval(interval);
       window.removeEventListener("focus", refreshOnFocus);
     };
-  }, [activeSection, getToken, pageVisible]);
+  }, [activeSection, automationRevision, getToken, pageVisible]);
 
   return { refreshAutomations };
 }

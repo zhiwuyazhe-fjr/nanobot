@@ -1,8 +1,15 @@
 import {
   AppActionsIcon,
-} from "@/components/icons/product-icons";
+  Check,
+  ExternalLink,
+  RotateCcw,
+  Search,
+  Server,
+  Trash2,
+  X,
+} from "@/icons";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Check, ExternalLink, Loader2, RotateCcw, Search, Server, Trash2, X } from "lucide-react";
+import { LoadingRing } from "@/components/ui/loading-ring";
 import { useTranslation } from "react-i18next";
 
 import { SkeletonStatus } from "@/components/settings/shared/SkeletonStatus";
@@ -259,7 +266,7 @@ export function McpManagementDialog({
               }}
               className="h-9 rounded-full px-4 text-[13px] font-semibold"
             >
-              {proxyBusy ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden /> : null}
+              {proxyBusy ? <LoadingRing className="mr-1.5 h-3.5 w-3.5" /> : null}
               {tx("settings.mcp.applyChanges", "Apply changes")}
             </Button>
           </div>
@@ -274,7 +281,7 @@ export function McpManagementDialog({
               className="h-9 rounded-full px-4 text-[13px] font-semibold"
             >
               {toolsBusy ? (
-                <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden />
+                <LoadingRing className="mr-1.5 h-3.5 w-3.5" />
               ) : (
                 <Check className="mr-1.5 h-3.5 w-3.5" aria-hidden />
               )}
@@ -514,7 +521,7 @@ function ToolsPanel({
                       : "border-border bg-background text-transparent",
                   )}
                 >
-                  <Check className="h-3 w-3" strokeWidth={2.75} />
+                  <Check className="h-3 w-3" />
                 </span>
               </span>
               <code className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground">
@@ -613,7 +620,7 @@ function ConnectionPanel({
                   className="h-8 rounded-full bg-background px-3 text-[12.5px] font-semibold"
                 >
                   {connectBusy ? (
-                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden />
+                    <LoadingRing className="mr-1.5 h-3.5 w-3.5" />
                   ) : (
                     <RotateCcw className="mr-1.5 h-3.5 w-3.5" aria-hidden />
                   )}
@@ -683,7 +690,7 @@ function ConnectionPanel({
             className="h-9 rounded-full px-4 text-[13px] font-semibold"
           >
             {connectBusy ? (
-              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden />
+              <LoadingRing className="mr-1.5 h-3.5 w-3.5" />
             ) : (
               <Server className="mr-1.5 h-3.5 w-3.5" aria-hidden />
             )}
@@ -703,7 +710,7 @@ function ConnectionPanel({
             className="h-9 rounded-full px-3 text-[12.5px] font-semibold text-destructive hover:bg-destructive/10 hover:text-destructive"
           >
             {removeBusy ? (
-              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden />
+              <LoadingRing className="mr-1.5 h-3.5 w-3.5" />
             ) : (
               <Trash2 className="mr-1.5 h-3.5 w-3.5" aria-hidden />
             )}

@@ -116,7 +116,7 @@ for (const width of [1024, 360]) {
         expect(target.x + target.width).toBeLessThanOrEqual(box.x + box.width);
         expect(target.y).toBeGreaterThanOrEqual(box.y);
         expect(target.y + target.height).toBeLessThanOrEqual(box.y + box.height);
-        const icon = download.locator("svg.lucide-download");
+        const icon = download.locator('svg[data-icon="download"]');
         await expect(icon).toBeVisible();
         const iconBox = await bounds(icon);
         expect(iconBox.width).toBeGreaterThanOrEqual(12);
@@ -271,3 +271,29 @@ test("native video controls play the clip and retry recovers a failed media requ
   await page.screenshot({ path: testInfo.outputPath("video-recovered.png"), fullPage: true });
   await testInfo.attach("video retry recovered", { path: testInfo.outputPath("video-recovered.png"), contentType: "image/png" });
 });
+
+for (const reducedMotion of ["no-preference", "reduce"] as const) {
+  test(`closes the navigated image back to its original thumbnail (${reducedMotion})`, async ({ page }) => {
+    await openAttachments(page);
+    await page.emulateMedia({ reducedMotion });
+    const trigger = page.getByRole("button", { name: "View image: Coral study.svg", exact: true, includeHidden: true });
+    await trigger.click();
+    await page.keyboard.press("ArrowRight");
+    const lightbox = page.getByRole("dialog", { name: "Blue study.svg" });
+    await lightbox.getByRole("button", { name: "Zoom in" }).click();
+    const hold = await page.addStyleTag({ content: '[data-state="closed"] { animation-play-state: paused !important; }' });
+    await lightbox.getByRole("button", { name: "Close image preview", exact: true }).click();
+    if (reducedMotion === "no-preference") {
+      const closing = page.locator('[role="dialog"][data-state="closed"]');
+      await expect(closing.locator('img[alt="Blue study.svg"]')).toBeVisible();
+      await expect(closing.getByText("2 / 3")).toBeVisible();
+      await expect(closing.getByText("150%")).toBeVisible();
+      await expect(trigger).not.toBeFocused();
+      await page.keyboard.press("ArrowRight");
+      await expect(closing.getByText("2 / 3")).toBeVisible();
+      await hold.evaluate(node => node.parentNode?.removeChild(node));
+    }
+    await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+  });
+}

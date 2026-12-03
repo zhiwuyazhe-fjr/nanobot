@@ -133,7 +133,7 @@ from nanobot.webui.transcript import (
     build_webui_trace_detail_response,
     webui_transcript_revision,
 )
-from nanobot.webui.workspace_browser import browse_workspace_directories
+from nanobot.webui.workspace_browser import browse_workspace_directories, workspace_locations
 from nanobot.webui.workspaces import WebUIWorkspaceController
 
 _SLOW_WEBUI_HTTP_LOG_MS = 1_000
@@ -769,7 +769,7 @@ class GatewayHTTPHandler:
         return f"{scheme}://{host}{expected_path}"
 
     def _mcp_oauth_redirect_uri(self, headers: Any) -> str:
-        from nanobot.agent.tools.mcp_oauth import MCP_OAUTH_CALLBACK_PATH
+        from nanobot.agent.tools.mcp_oauth_contract import MCP_OAUTH_CALLBACK_PATH
 
         public_ws_url = urlsplit(self._bootstrap_ws_url(headers))
         scheme = "https" if public_ws_url.scheme == "wss" else "http"
@@ -935,7 +935,17 @@ class GatewayHTTPHandler:
             return _http_error(401, "Unauthorized")
         if self.session_manager is None:
             return _http_error(503, "session manager unavailable")
-        values = parse_qs(urlsplit(request.path).query, keep_blank_values=True).get("archived")
+        query_params = parse_qs(urlsplit(request.path).query, keep_blank_values=True)
+        if query_params.get("view") == ["workbench-keys"]:
+            # Capture drafts first: accepting their first message moves them into the store.
+            keys = self.workspaces.staged_chat_keys()
+            manager = self.session_manager
+            keys.update(await manager.state.query_metadata(lambda rows: [
+                row["key"] for row in rows
+                if is_webui_session_key(row["key"]) and manager.types.public_history(row["metadata"])
+            ]))
+            return _http_json_response({"keys": sorted(keys)}, extra_headers=_NO_STORE_HEADERS)
+        values = query_params.get("archived")
         if values is not None and values not in (["true"], ["false"]):
             return _http_error(400, "archived must be true or false")
         archived = None if values is None else values == ["true"]
@@ -1289,9 +1299,12 @@ class GatewayHTTPHandler:
             return MutationResult.failure(400, "invalid session key")
         if not _is_websocket_channel_session_key(decoded_key):
             return MutationResult.failure(404, "session not found")
-        delete_automations = (_mutation_text(params, "delete_automations") or "").lower()
+        confirmed_ids = params.values.get("confirmed_automation_ids", [])
+        if not _is_string_list(confirmed_ids):
+            return MutationResult.failure(400, "invalid confirmed automation IDs")
         automation_jobs = self.automation_routes.session_jobs(decoded_key)
-        if automation_jobs and delete_automations not in {"1", "true", "yes"}:
+        # A new binding during the undo window needs its own confirmation.
+        if not {job.id for job in automation_jobs}.issubset(confirmed_ids):
             return MutationResult.success(
                 {
                     "deleted": False,
@@ -1361,11 +1374,10 @@ class GatewayHTTPHandler:
     def _handle_workspaces(self, connection: Any, request: WsRequest) -> Response:
         if not self.check_api_token(request):
             return _http_error(401, "Unauthorized")
-        return _http_json_response(
-            self.workspaces.payload(
-                can_change_project=True,  # This HTTP route requires owner API authentication.
-            )
-        )
+        payload = self.workspaces.payload(can_change_project=True)  # Owner API authentication above.
+        if _query_first(_parse_query(request.path), "locations") == "1":
+            payload["locations"] = workspace_locations()
+        return _http_json_response(payload)
 
     def _handle_workspace_favorite(self, payload: dict[str, Any]) -> MutationResult:
         try:
@@ -1668,11 +1680,12 @@ class GatewayHTTPHandler:
         )
 
 
+def _is_string_list(value: object) -> TypeGuard[list[str]]:
+    return isinstance(value, list) and all(isinstance(item, str) for item in cast(list[object], value))
+
+
 def _is_archive_key_list(value: object) -> TypeGuard[list[str]]:
-    return isinstance(value, list) and all(
-        isinstance(key, str) and _API_KEY_RE.fullmatch(key) and webui_chat_id(key)
-        for key in cast(list[object], value)
-    )
+    return _is_string_list(value) and all(_API_KEY_RE.fullmatch(key) and webui_chat_id(key) for key in value)
 
 
 def _is_websocket_channel_session_key(key: str) -> bool:

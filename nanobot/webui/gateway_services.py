@@ -17,6 +17,7 @@ from nanobot.webui.automation_routes import WebUIAutomationRoutes
 from nanobot.webui.gateway_endpoint import WebUIGatewayEndpoint
 from nanobot.webui.gateway_tokens import GatewayTokenStore
 from nanobot.webui.ingress_policy import DEFAULT_WEBUI_INGRESS_POLICY, WebUIIngressPolicy
+from nanobot.webui.link_preview import LINK_PREVIEW_PATH, LinkPreviewHTTP
 from nanobot.webui.media_gateway import WebUIMediaGateway
 from nanobot.webui.session_projection import WebUISessionProjection
 from nanobot.webui.settings_services import WebUISettingsServices
@@ -26,12 +27,15 @@ from nanobot.webui.workspaces import WebUIWorkspaceController
 from nanobot.webui.ws_http import GatewayHTTPHandler
 
 if TYPE_CHECKING:
+    from aiohttp import web
+
     from nanobot.agent.subagent import SubagentManager
     from nanobot.bus.queue import MessageBus
     from nanobot.channels.websocket.runtime import WebSocketConfig
     from nanobot.cron.service import CronService
     from nanobot.session.manager import SessionManager
     from nanobot.triggers.local_store import LocalTriggerStore
+    from nanobot.webui.settings_apply import SettingsApplyState
 
 
 EnqueueIfIdle = Callable[[InboundMessage, Callable[[], Awaitable[bool]]], Awaitable[bool]]
@@ -47,6 +51,7 @@ class GatewayServices:
     tokens: GatewayTokenStore
     media: WebUIMediaGateway
     uploads: AttachmentHTTP
+    link_previews: LinkPreviewHTTP
     ingress: WebUIIngressPolicy
     transcripts: WebUITranscriptRecorder
     workspaces: WebUIWorkspaceController
@@ -58,6 +63,11 @@ class GatewayServices:
     cron_pending_job_ids: Callable[[str], set[str]] | None
     local_trigger_pending_ids: Callable[[str], set[str]] | None
     enqueue_if_idle: EnqueueIfIdle | None = None
+
+    async def handle_body_request(self, request: web.BaseRequest) -> web.StreamResponse:
+        if request.raw_path == LINK_PREVIEW_PATH:
+            return await self.link_previews.handle(request)
+        return await self.uploads.handle(request)
 
 
 def build_gateway_services(
@@ -71,6 +81,7 @@ def build_gateway_services(
     config_path: Path | None = None,
     runtime_model_name: Callable[[], str | None] | None,
     refresh_runtime_config: Callable[[], None] | None = None,
+    apply_state: SettingsApplyState | None = None,
     runtime_surface: str,
     runtime_capabilities_overrides: dict[str, Any] | None,
     disabled_skills: set[str] | None = None,
@@ -98,7 +109,13 @@ def build_gateway_services(
             else None
         ),
         refresh_runtime_config=refresh_runtime_config,
+        apply_state=apply_state,
     )
+
+    def resolve_link_preview_proxy() -> str | None:
+        config = settings.config.load()
+        return config.network.resolve_proxy(config.tools.web.use_proxy)
+
     tokens = GatewayTokenStore()
     ingress = DEFAULT_WEBUI_INGRESS_POLICY
     minimum_frame_bytes = ingress.minimum_full_policy_frame_bytes()
@@ -173,6 +190,7 @@ def build_gateway_services(
         tokens=tokens,
         media=media,
         uploads=uploads,
+        link_previews=LinkPreviewHTTP(tokens, config, resolve_link_preview_proxy),
         ingress=ingress,
         transcripts=transcripts,
         workspaces=workspaces,

@@ -5,7 +5,7 @@ import os
 import sys
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 if sys.platform == "win32":
     if sys.stdout.encoding != "utf-8":
@@ -32,7 +32,6 @@ from rich.text import Text  # noqa: E402
 
 from nanobot import __logo__, __version__  # noqa: E402
 from nanobot import optional_features as feature_support  # noqa: E402
-from nanobot.cli import terminal as cli_terminal  # noqa: E402
 from nanobot.cli.agent import agent  # noqa: E402
 from nanobot.cli.gateway import create_gateway_app  # noqa: E402
 from nanobot.cli.gateway_runtime import _run_gateway  # noqa: E402
@@ -60,8 +59,17 @@ from nanobot.utils.helpers import (  # noqa: E402
     sync_workspace_templates,
 )
 
-# Backward-compatible import for callers that used the former module location.
-SafeFileHistory = cli_terminal.SafeFileHistory
+if TYPE_CHECKING:
+    from nanobot.cli.terminal import SafeFileHistory as SafeFileHistory
+
+
+def __getattr__(name: str) -> Any:
+    # Keep the former history import path without loading the interactive CLI at startup.
+    if name == "SafeFileHistory":
+        from nanobot.cli.terminal import SafeFileHistory
+
+        return SafeFileHistory
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class _DesktopAwareGroup(TyperGroup):
@@ -159,8 +167,12 @@ def onboard(
     non_interactive_refresh: bool = typer.Option(False, "--refresh", help="Refresh config, preserving existing settings without prompting"),
 ):
     """Initialize nanobot configuration and workspace."""
-    from nanobot.config.loader import get_config_path, load_config, save_config, set_config_path
-    from nanobot.config.schema import Config
+    from nanobot.config.loader import (
+        get_config_path,
+        load_config_for_setup,
+        save_config,
+        set_config_path,
+    )
 
     explicit_config = config is not None
     if config:
@@ -170,46 +182,20 @@ def onboard(
     else:
         config_path = get_config_path()
 
-    def _apply_workspace_override(loaded: Config) -> Config:
-        if workspace:
-            loaded.agents.defaults.workspace = workspace
-        return loaded
+    overwrite = False
+    if not wizard and not non_interactive_refresh and config_path.exists():
+        console.print(f"[yellow]Config already exists at {config_path}[/yellow]")
+        console.print("  [bold]y[/bold] = overwrite with defaults (existing values will be lost)")
+        console.print("  [bold]N[/bold] = refresh config, keeping existing values and adding new fields")
+        overwrite = typer.confirm("Overwrite?")
 
-    loaded_config: Config | None = None
-    if config_path.exists():
-        if wizard:
-            loaded_config = _apply_workspace_override(load_config(config_path))
-        else:
-            should_refresh = non_interactive_refresh
-            if not non_interactive_refresh:
-                console.print(f"[yellow]Config already exists at {config_path}[/yellow]")
-                console.print(
-                    "  [bold]y[/bold] = overwrite with defaults (existing values will be lost)"
-                )
-                console.print(
-                    "  [bold]N[/bold] = refresh config, keeping existing values and adding new fields"
-                )
-                if typer.confirm("Overwrite?"):
-                    loaded_config = _apply_workspace_override(Config())
-                    save_config(loaded_config, config_path)
-                    console.print(f"[green]✓[/green] Config reset to defaults at {config_path}")
-                else:
-                    should_refresh = True
-
-            if should_refresh:
-                loaded_config = _apply_workspace_override(load_config(config_path))
-                save_config(loaded_config, config_path)
-                console.print(
-                    f"[green]✓[/green] Config refreshed at {config_path} (existing values preserved)"
-                )
+    if overwrite:
+        loaded_config = Config.for_new_profile()
+        created = False
     else:
-        loaded_config = _apply_workspace_override(Config())
-        # In wizard mode, don't save yet - the wizard will handle saving if should_save=True
-        if not wizard:
-            save_config(loaded_config, config_path)
-            console.print(f"[green]✓[/green] Created config at {config_path}")
-
-    assert loaded_config is not None
+        loaded_config, created = load_config_for_setup(config_path)
+    if workspace:
+        loaded_config.agents.defaults.workspace = workspace
 
     if wizard:
         from nanobot.cli.onboard import run_onboard
@@ -227,6 +213,14 @@ def onboard(
             console.print(f"[red]✗[/red] Error during configuration: {e}")
             console.print("[yellow]Please run 'nanobot onboard' again to complete setup.[/yellow]")
             raise typer.Exit(1)
+    else:
+        save_config(loaded_config, config_path)
+        if overwrite:
+            console.print(f"[green]✓[/green] Config reset to defaults at {config_path}")
+        elif created:
+            console.print(f"[green]✓[/green] Created config at {config_path}")
+        else:
+            console.print(f"[green]✓[/green] Config refreshed at {config_path} (existing values preserved)")
     _onboard_plugins(config_path)
 
     workspace_path = get_workspace_path(loaded_config.workspace_path)
@@ -384,13 +378,7 @@ def channels_status(
     table.add_column("Enabled")
 
     for name, cls in sorted(discover_all().items()):
-        section = getattr(loaded.channels, name, None)
-        if section is None:
-            enabled = False
-        elif isinstance(section, dict):
-            enabled = cast(dict[str, Any], section).get("enabled", False)
-        else:
-            enabled = getattr(section, "enabled", False)
+        enabled = feature_support.channel_enabled(loaded, name)
         table.add_row(
             cls.display_name,
             "[green]\u2713[/green]" if enabled else "[dim]\u2717[/dim]",

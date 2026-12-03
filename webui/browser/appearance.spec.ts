@@ -99,6 +99,10 @@ for (const narrow of [false, true]) {
     await page.getByRole("spinbutton", { name: "自定义字号" }).fill("28");
     await expect(page.locator("[data-reading-preview-content] .markdown-content p").first()).toHaveCSS("font-size", "28px");
     expect(await page.locator("main").evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    const label = (await page.getByText("语言", { exact: true }).boundingBox())!;
+    const picker = (await page.getByRole("combobox").boundingBox())!;
+    expect(picker.x).toBeGreaterThan(label.x + label.width);
+    expect(Math.abs(picker.y + picker.height / 2 - (label.y + label.height / 2))).toBeLessThan(1);
     const checkbox = page.getByRole("switch", { name: "品牌图标" });
     await checkbox.click();
     await expect(checkbox).toHaveAttribute("aria-checked", "false");
@@ -137,6 +141,8 @@ test("appearance explanations open on demand and follow the selected display mod
   await page.reload();
   await expect(expanded).toHaveAttribute("aria-pressed", "true");
   const activity = page.getByRole("button", { name: "Activity details", exact: true });
+  // The reload can reset the scroll position. Radix dismisses an open hint on ancestor scroll.
+  await activity.scrollIntoViewIfNeeded();
   await activity.focus();
   await expect(page.getByRole("tooltip")).toHaveText("Keep activity details expanded by default.");
   await activity.press("Escape");

@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
-import { FileText, ImageIcon, Video } from "lucide-react";
 import { useTranslation } from "react-i18next";
+
+import { FileTextLargeIcon, ImageLargeIcon, VideoLargeIcon } from "@/icons";
 
 import { PendingEdgeOverlay, type PendingEdgeState } from "@/components/PendingEdgeOverlay";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -11,8 +12,9 @@ import { cn } from "@/lib/utils";
 export const attachmentCardActionClassName = "absolute right-0 top-0 grid h-11 w-11 place-items-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 
 /** The card owns only its information surface; callers own removal, download, and status. */
-export function AttachmentCard({ name, description, children, action, invalid = false, edgeState = "solid", onSealEnd }: {
+export function AttachmentCard({ name, description, children, action, buttonId, invalid = false, edgeState = "solid", onSealEnd }: {
   name: string;
+  buttonId?: string;
   description?: string;
   children: ReactNode;
   action?: ReactNode;
@@ -39,7 +41,7 @@ export function AttachmentCard({ name, description, children, action, invalid = 
         <Popover open={detailsOpen} onOpenChange={changeDetailsOpen}>
           <PopoverTrigger asChild>
             <TooltipTrigger asChild>
-              <button type="button" aria-label={name} aria-description={description}
+              <button type="button" id={buttonId} aria-label={name} aria-description={description}
                 onKeyDown={(event) => {
                   // The trigger retains focus while details are open, including during the layer handoff.
                   if (event.key === "Escape" && detailsOpen) {
@@ -48,7 +50,7 @@ export function AttachmentCard({ name, description, children, action, invalid = 
                     changeDetailsOpen(false);
                   }
                 }}
-                className="absolute inset-0 overflow-hidden rounded-[inherit] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                className="absolute inset-0 overflow-hidden rounded-[inherit]">
                 {children}
               </button>
             </TooltipTrigger>
@@ -72,9 +74,9 @@ export function AttachmentTypeFace({ name, kind = "file" }: { name: string; kind
   const { t } = useTranslation();
   const type = name.match(/\.(tar\.(?:gz|bz2|xz)|[a-z0-9]{1,12})$/i)?.[1].toUpperCase()
     || t(kind === "image" ? "message.imageAttachment" : kind === "video" ? "message.videoAttachment" : "message.fileAttachment");
-  const Icon = kind === "image" ? ImageIcon : kind === "video" ? Video : FileText;
+  const Icon = kind === "image" ? ImageLargeIcon : kind === "video" ? VideoLargeIcon : FileTextLargeIcon;
   return <span className="flex h-full w-full flex-col items-center justify-center gap-2" aria-hidden>
-    <Icon className="h-7 w-7 text-muted-foreground" strokeWidth={1.25} />
+    <Icon className="h-7 w-7 text-muted-foreground" />
     <span className="max-w-full truncate px-2 text-[10px] font-semibold tracking-wide text-muted-foreground">{type}</span>
   </span>;
 }

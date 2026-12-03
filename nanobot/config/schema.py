@@ -361,6 +361,7 @@ class ProvidersConfig(Base):
     aihubmix: ProviderConfig = Field(default_factory=ProviderConfig)
     siliconflow: ProviderConfig = Field(default_factory=ProviderConfig)
     edenai: ProviderConfig = Field(default_factory=ProviderConfig)
+    aimlapi_gateway: ProviderConfig = Field(default_factory=ProviderConfig)
     novita: ProviderConfig = Field(default_factory=ProviderConfig)
     volcengine: ProviderConfig = Field(default_factory=ProviderConfig)
     volcengine_coding_plan: ProviderConfig = Field(default_factory=ProviderConfig)
@@ -534,6 +535,14 @@ class Config(BaseSettings):
         return tuple(_ExecRuntimeConfigSource(source) for source in (
             init_settings, env_settings, dotenv_settings, file_secret_settings,
         ))
+
+    @classmethod
+    def for_new_profile(cls, settings: dict[str, Any] | None = None) -> Config:
+        """Start in the workspace unless setup or the environment explicitly chose otherwise."""
+        config = cls(**(settings or {}))
+        if "restrict_to_workspace" not in config.tools.model_fields_set:
+            config.tools.restrict_to_workspace = True
+        return config
 
     def bind_source_path(self, path: Path) -> None:
         """Record the config file that owns instance-level runtime data."""

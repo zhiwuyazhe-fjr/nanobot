@@ -1,11 +1,22 @@
 import "./apps-settings.css";
+import { LoadingRing } from "@/components/ui/loading-ring";
 
 import {
-  ImportIcon,
-  UpdateIcon,
-  McpIcon,
   AppActionsIcon,
-} from "@/components/icons/product-icons";
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Clipboard,
+  ExternalLink,
+  ImportIcon,
+  McpIcon,
+  PauseCircle,
+  PlayCircle,
+  Plus,
+  Trash2,
+  TriangleAlert,
+  UpdateIcon,
+} from "@/icons";
 import {
   forwardRef,
   useEffect,
@@ -18,19 +29,6 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
-import {
-  Check,
-  ChevronDown,
-  ChevronRight,
-  Clipboard,
-  ExternalLink,
-  Loader2,
-  PauseCircle,
-  PlayCircle,
-  Plus,
-  TriangleAlert,
-  Trash2,
-} from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { CatalogSkeleton } from "@/components/settings/shared/CatalogSkeleton";
@@ -677,7 +675,7 @@ function McpAppsCatalogRow({
             )}
           >
             {connecting ? (
-              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />
+              <LoadingRing className="h-3.5 w-3.5 shrink-0" />
             ) : runtimeFailed ? (
               <TriangleAlert className="h-3.5 w-3.5 shrink-0" aria-hidden />
             ) : null}
@@ -880,7 +878,7 @@ function McpAppsCatalogRow({
               className="h-9 w-full rounded-full px-3 text-[12px] font-semibold sm:w-auto"
             >
               {oauthCompleting ? (
-                <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden />
+                <LoadingRing className="mr-1.5 h-3.5 w-3.5" />
               ) : null}
               {t("settings.oauth.finishSignIn")}
             </Button>
@@ -995,7 +993,7 @@ const AppsActionButton = forwardRef<HTMLButtonElement, AppsActionButtonProps>(
           className,
         )}
       >
-        {busy ? <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden /> : children}
+        {busy ? <LoadingRing className="h-4 w-4" /> : children}
         {visibleLabel ? <span>{visibleLabel}</span> : null}
       </Button>
     );
@@ -1315,7 +1313,7 @@ function McpCustomServerPanel({
               disabled={!canSave || customBusy}
               className="h-9 w-full rounded-full px-4 text-[12.5px] font-semibold sm:w-auto"
             >
-              {customBusy ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden /> : <Check className="mr-1.5 h-3.5 w-3.5" aria-hidden />}
+              {customBusy ? <LoadingRing className="mr-1.5 h-3.5 w-3.5" /> : <Check className="mr-1.5 h-3.5 w-3.5" aria-hidden />}
               {tx("settings.mcp.saveCustom", "Save MCP server")}
             </Button>
           </div>
@@ -1341,7 +1339,7 @@ function McpCustomServerPanel({
               disabled={!configImport.trim() || importBusy}
               className="h-9 shrink-0 rounded-full px-4 text-[12.5px] font-semibold"
             >
-              {importBusy ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" aria-hidden /> : <ImportIcon className="mr-1.5 h-3.5 w-3.5" aria-hidden />}
+              {importBusy ? <LoadingRing className="mr-1.5 h-3.5 w-3.5" /> : <ImportIcon className="mr-1.5 h-3.5 w-3.5" aria-hidden />}
               {tx("settings.mcp.importConfig", "Import")}
             </Button>
           </div>

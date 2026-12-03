@@ -252,10 +252,10 @@ describe("Settings system domains", () => {
   );
 
   it.each([
-    ["skills", "Loading skills…"],
-    ["apps", "Loading apps…"],
-    ["channels", "Loading channels…"],
-    ["automations", "Loading automations..."],
+    ["skills", "Loading skills"],
+    ["apps", "Loading apps"],
+    ["channels", "Loading channels"],
+    ["automations", "Loading automations"],
   ] as const)("keeps the %s loading surface mounted when the settings snapshot arrives", async (initialSection, label) => {
     let resolveSettings!: (value: Response) => void;
     const pendingSettings = new Promise<Response>((resolve) => { resolveSettings = resolve; });
@@ -285,22 +285,22 @@ describe("Settings system domains", () => {
   });
 
   it.each(["apps", "skills", "automations", "channels"] as const)(
-    "keeps the standalone %s semantic heading and follows the main navigation state",
+    "keeps the standalone %s heading accessible when the breadcrumb supplies the visible title",
     (initialSection) => {
-      renderSettingsView({ initialSection, initialSettings: settingsPayload(), showSidebar: false, mainNavigationExpanded: true });
+      renderSettingsView({ initialSection, initialSettings: settingsPayload(), showSidebar: false });
       const page = screen.getByTestId("settings-section-transition");
-      expect(page).toHaveAttribute("data-main-navigation-expanded", "true");
+      expect(page).toHaveClass("settings-breadcrumb-page");
       const heading = within(page).getByRole("heading", { level: 1 });
       expect(heading.parentElement).toHaveClass("settings-feature-header");
       expect(heading).not.toHaveAttribute("aria-hidden");
     },
   );
 
-  it("does not hide a standalone heading when the navigation is collapsed or absent", () => {
-    renderSettingsView({ initialSection: "skills", initialSettings: settingsPayload(), showSidebar: false, mainNavigationExpanded: false });
-    expect(screen.getByTestId("settings-section-transition")).toHaveAttribute("data-main-navigation-expanded", "false");
-    expect(screen.getByRole("heading", { name: "Apps", level: 1 })).toBeVisible();
-    expect(screen.getByRole("button", { name: "Skills" })).toHaveAttribute("aria-pressed", "true");
+  it("keeps the selected Apps category visible beneath the breadcrumb", () => {
+    renderSettingsView({ initialSection: "skills", initialSettings: settingsPayload(), showSidebar: false });
+    const skills = screen.getByRole("button", { name: "Skills" });
+    expect(skills).toBeVisible();
+    expect(skills).toHaveAttribute("aria-pressed", "true");
   });
 
   it("uses the inline section heading layout to align Apps titles and counts", async () => {
@@ -383,7 +383,7 @@ describe("Settings system domains", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open details for pr-review" }));
     const detail = screen.getByRole("dialog");
     expect(within(detail).getByText("Review pull requests")).toBeVisible();
-    expect(within(detail).getByRole("status", { name: "Loading skill details..." })).toHaveAttribute("aria-busy", "true");
+    expect(within(detail).getByRole("status", { name: "Loading skill details" })).toHaveAttribute("aria-busy", "true");
     await act(async () => finish(jsonResponse({ ...skill, raw_markdown: "Review repository changes.", requirements: {
       bins: ["gh"], env: [], missing_bins: ["gh"], missing_env: [],
     } })));
@@ -394,7 +394,7 @@ describe("Settings system domains", () => {
     fireEvent.click(within(detail).getByRole("button", { name: "Check again" }));
     expect(within(detail).getByText("Skill instructions")).toBeVisible();
     expect(toggle).toBeDisabled();
-    expect(within(detail).queryByRole("status", { name: "Loading skill details..." })).not.toBeInTheDocument();
+    expect(within(detail).queryByRole("status", { name: "Loading skill details" })).not.toBeInTheDocument();
     await act(async () => fail(new Error("Read failed")));
     expect(within(detail).getByRole("alert")).toHaveTextContent("Could not load skill details.");
     expect(within(detail).getByText("Skill instructions")).toBeVisible();
@@ -467,6 +467,26 @@ describe("Settings system domains", () => {
     ));
     fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
     expect(onBackToChat).toHaveBeenCalledTimes(1);
+  });
+
+  it("previews a pause in the active filter and restores the task on failure", async () => {
+    const job = { id: "daily", name: "Daily review", enabled: true, schedule: { kind: "every", every_ms: 60_000 },
+      payload: { message: "Review" }, state: { next_run_at_ms: Date.now() + 60_000 }, origin: { channel: "websocket", chat_id: "demo" } };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => jsonResponse(url === "/api/webui/automations" ? { jobs: [job] } : settingsPayload())));
+    let reject!: (cause: Error) => void;
+    requestMutationMock.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
+    renderSettingsView({ initialSection: "automations", initialSettings: settingsPayload(), showSidebar: false });
+    await screen.findByRole("button", { name: /Daily review/ });
+    selectAutomationFilter("Active 1");
+    fireEvent.click(screen.getByRole("button", { name: /Daily review/ }));
+    fireEvent.pointerDown(screen.getByRole("button", { name: "More actions" }), { button: 0, ctrlKey: false });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Disable" }));
+    expect(within(screen.getByRole("dialog")).getByRole("status")).toHaveTextContent(/saving/i);
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByRole("button", { name: /Daily review/ })).toBeNull();
+    await act(async () => reject(new Error("offline")));
+    expect(await screen.findByRole("button", { name: /Daily review/ })).toBeVisible();
   });
 
   it("offers a way out of an empty automations filter", async () => {

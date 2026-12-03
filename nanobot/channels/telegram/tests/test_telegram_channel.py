@@ -29,7 +29,9 @@ from nanobot.channels.telegram.runtime import (
     _telegram_command_text,
 )
 from nanobot.command_copy import command_text
+from nanobot.config.live_settings import SettingsStore
 from nanobot.config.network import NetworkConfig
+from nanobot.config.schema import AgentDefaults
 from nanobot.events import ContextCompactionEvent
 
 
@@ -1906,7 +1908,7 @@ async def test_structured_tool_start_sends_quote_in_topic() -> None:
     )
     channel = TelegramChannel(config, MessageBus())
     app = _install_ready_app(channel)
-    channel.tool_hint_max_length = 20
+    channel.bind_settings(SettingsStore.from_defaults(AgentDefaults(tool_hint_max_length=20)))
     msg = outbound_message_for_event(
         channel="telegram",
         chat_id="123",
@@ -1942,7 +1944,7 @@ async def test_send_reply_infers_topic_from_message_id_cache() -> None:
             channel="telegram",
             chat_id="123",
             content="hello",
-            metadata={"message_id": 10},
+            metadata={"message_id": "10"},
         )
     )
 
@@ -2225,6 +2227,7 @@ async def test_on_message_includes_reply_context() -> None:
     await channel._on_message(update, None)
 
     assert len(handled) == 1
+    assert handled[0]["metadata"]["message_id"] == "1"
     assert handled[0]["content"].startswith("[Reply to: Hello]")
     assert "translate this" in handled[0]["content"]
 
